@@ -147,6 +147,19 @@ class ApplianceCore internal constructor(private val context: Context, private v
                 "cancelLearn" -> station.cancelLearn()
                 "clear" -> station.clear(Control.valueOf(j.getString("control")))
                 "test" -> station.test()
+                "restoreConfig" -> {
+                    check(station.maintenance&&!station.setupBusy()) { "Enter maintenance and finish setup before restoring" }
+                    val backup=j.getJSONObject("backup")
+                    require(backup.getInt("backupVersion")==1) { "Unsupported backup version" }
+                    val data=backup.getJSONObject("config")
+                    require(listOf("server","nickname","command","profiles","bindings","profileSchema").all(data::has)) { "Incomplete configuration backup" }
+                    val restored=Config.parse(data).copy(armed=false)
+                    persistStation(restored)
+                    station.configurationChanged()
+                    tracker.update(battery,config)
+                    repairPermissions(force=true)
+                    log("Configuration restored in maintenance")
+                }
                 "retryPhoto" -> sharing.retry(j.getString("id"))
                 "deletePhoto" -> photos.delete(j.getString("id"))
                 else -> throw IllegalArgumentException("Unknown station operation")

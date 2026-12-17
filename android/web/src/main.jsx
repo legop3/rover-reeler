@@ -174,6 +174,33 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
     </Card>
   </form>;
 }
+function ConfigBackup({s,operate,busy,online,dirty}) {
+  const [backup,setBackup]=useState(null),[error,setError]=useState('');
+  const disabled=!online||busy||dirty||!s?.config;
+  function download(){
+    const url=URL.createObjectURL(new Blob([JSON.stringify({backupVersion:1,config:s.config},null,2)],{type:'application/json'}));
+    const a=document.createElement('a');a.href=url;a.download='reeler-config.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  async function choose(file){
+    setBackup(null);setError('');
+    if(!file)return;
+    try{
+      if(file.size>1024*1024)throw Error('Backup too large');
+      const data=JSON.parse(await file.text());
+      if(data.backupVersion!==1||!data.config)throw Error('Invalid Reeler backup');
+      setBackup(data);
+    }catch(e){setError(e.message)}
+  }
+  return <Card title="Configuration backup">
+    <Muted>Contains saved settings, profiles, controller mappings and hosting credentials. Keep the file private. Photos are not included.</Muted>
+    <Button disabled={disabled} onClick={download}>Export configuration</Button>
+    <Field label="Restore configuration file"><input type="file" accept=".json,application/json" disabled={disabled||!s?.station?.maintenance} onChange={e=>choose(e.target.files[0])}/></Field>
+    {!s?.station?.maintenance&&<Muted>Enter maintenance before restoring.</Muted>}
+    {error&&<p role="alert">{error}</p>}
+    {backup&&<><Muted>Replace the saved configuration with this backup? Reeler will remain in maintenance.</Muted>
+      <Button disabled={disabled||!s.station.maintenance} onClick={async()=>{if(await operate('restoreConfig',{backup}))setBackup(null)}}>Confirm restore</Button> <Button onClick={()=>setBackup(null)}>Cancel</Button></>}
+  </Card>;
+}
 function Controller({ s, operate, busy, online }) {
   const station = s?.station;
   const [device, setDevice] = useState('');
@@ -462,6 +489,12 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
         <Field label="Countdown (seconds)"><Input type="number" min={0} max={10} value={value.countdown} onChange={v=>edit('countdown',Number(v))}/></Field>
         <Field label="JPEG quality (%)"><Input type="number" min={50} max={100} value={value.quality} onChange={v=>edit('quality',Number(v))}/></Field>
       </div>
+      <Field label="Pictures per capture"><select className="field-input px-2 py-2" value={value.stripCount||1} onChange={e=>edit('stripCount',Number(e.target.value))}>{[1,2,3,4].map(n=><option key={n} value={n}>{n===1?'Single photo':n+' photos'}</option>)}</select></Field>
+      {(value.stripCount||1)>1&&<>
+        <Field label="Seconds between pictures"><Input type="number" min={1} max={10} value={value.stripInterval||3} onChange={v=>edit('stripInterval',Number(v))}/></Field>
+        <Check label="Grid instead of vertical strip" checked={!!value.stripGrid} onChange={v=>edit('stripGrid',v)}/>
+      </>}
+      <Check label="Add capture timestamp" checked={!!value.timestamp} onChange={v=>edit('timestamp',v)}/>
       <Field label="Optional photo branding"><Input maxLength={60} value={value.branding} onChange={v=>edit('branding',v)} placeholder="Station name or event"/></Field>
       <Check label="Play countdown sounds" checked={value.countdownSound!==false} onChange={v=>edit('countdownSound',v)}/>
       <Check label="Play shutter sound" checked={value.shutter} onChange={v=>edit('shutter',v)}/>
@@ -526,7 +559,7 @@ function PhotoGallery({s,operate,busy,online}) {
         {photo.url&&<a className="text-sm break-all" href={photo.url} target="_blank" rel="noreferrer">Hosted image</a>}
         <div className="flex flex-wrap gap-2">
           {photo.downloadable&&<a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg'} download={'reeler-'+photo.id+'.jpg'}>Download</a>}
-          {(photo.downloadable||photo.url)&&['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>Share / retry</Button>}
+          {(photo.downloadable||photo.url)&&['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED','SHARED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>{photo.state==='SHARED'?'Send to chat again':'Share / retry'}</Button>}
           {!['UPLOADING','POSTING'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setDeleting(photo.id)}>{photo.downloadable?'Delete local copy':'Remove record'}</Button>}
         </div>
         {retrying===photo.id&&<div className="space-y-2"><Muted>Share to the currently configured MRR server using this activity's hosting settings. If delivery was uncertain, check the host and chat first; a retry could post a duplicate.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('retryPhoto',{id:photo.id}))setRetrying(null);}}>Confirm share</Button> <Button onClick={()=>setRetrying(null)}>Cancel</Button></div>}
@@ -575,8 +608,8 @@ function Activities({s, operate, busy, online}) {
   async function save(e){
     e.preventDefault();
     if(!canEdit||!profile)return;
-    const {id,title,packageId,enabled,readyTarget,startup,buttons,sounds,kind,photo}=profile;
-    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled:enabled&&!!recorded,readyTarget,startup,buttons,sounds,kind,photo:native?photo:undefined}});
+    const {id,title,packageId,enabled,readyTarget,startup,buttons,sounds,kind,photo,idleSeconds}=profile;
+    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled:enabled&&!!recorded,readyTarget,startup,buttons,sounds,kind,idleSeconds:idleSeconds||0,photo:native?photo:undefined}});
     if(ok){setProfile(null);setTeaching('');setEditing(null);}
   }
   function chooseApp(packageId){
@@ -611,6 +644,7 @@ function Activities({s, operate, busy, online}) {
         <Field label="Activity name"><Input value={profile.title} maxLength={60} onChange={v=>change('title',v)}/></Field>
         <Field label="Chat command"><Input value={profile.id} maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
         <Muted>{s.config.command} {profile.id||'activity'}</Muted>
+        <Field label="Idle timeout (seconds, 0 = global default)"><Input type="number" min={0} max={86400} value={profile.idleSeconds||0} onChange={v=>change('idleSeconds',Number(v))}/></Field>
       </Card>
       {native&&<PhotoBoothSettings value={profile.photo||newPhoto()} onChange={v=>change("photo",v)} capabilities={station.photoBooth} disabled={!canEdit}/>}
       {!native&&profile.packageId&&<>
@@ -682,7 +716,6 @@ function Activities({s, operate, busy, online}) {
       {deleting===m.id&&<div><p>Remove this profile? The Android app is not uninstalled.</p><Button disabled={!canEdit} onClick={async()=>{if(await operate('deleteProfile',{activity:m.id}))setDeleting(null);}}>Confirm removal</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
       {station.setupProfile===m.id&&station.setupStatus&&<p role="status">{station.setupStatus}</p>}
     </Card>)}
-    <PhotoGallery s={s} operate={operate} busy={busy} online={online}/>
   </>;
 }
 function RemoteDesktop({s,operate,busy,online}) {
@@ -790,7 +823,7 @@ function App() {
         {PAGE_THEME_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
       </select>}>
         <nav className="flex flex-wrap gap-1 p-1" aria-label="Configuration sections">
-          {['Overview', 'Controller', 'Activities', 'Phone screen', 'Settings', 'Diagnostics'].map(p => <button key={p} type="button" aria-current={p === page ? 'page' : undefined}
+          {['Overview', 'Controller', 'Activities', 'Photos', 'Phone screen', 'Settings', 'Diagnostics'].map(p => <button key={p} type="button" aria-current={p === page ? 'page' : undefined}
             className={(p === page ? 'button-dark' : 'surface') + ' px-3 py-2 text-sm'} onClick={() => setPage(p)}>{p}{p === 'Settings' && dirty ? ' *' : ''}</button>)}
         </nav>
       </CardFrame>
@@ -800,9 +833,11 @@ function App() {
       {page === 'Overview' && <Overview s={s} rootCheck={rootCheck} checking={checking || !online} operate={operate} busy={busy} online={online} />}
       {page === 'Controller' && <Controller s={s} operate={operate} busy={busy} online={online} />}
       {page === 'Activities' && <Activities s={s} operate={operate} busy={busy} online={online} />}
+      {page === 'Photos' && <PhotoGallery s={s} operate={operate} busy={busy} online={online}/>}
       {page === 'Phone screen' && <RemoteDesktop s={s} operate={operate} busy={busy} online={online} />}
       {page === 'Settings' && <Settings s={s} draft={draft} edit={(key, value) => setDraft(current => ({ ...current, [key]: value }))}
         save={save} discard={() => setDraft({ ...saved })} busy={busy} dirty={dirty} online={online} />}
+      {page === 'Settings' && <ConfigBackup s={s} operate={operate} busy={busy} online={online} dirty={dirty}/>}
       {page === 'Settings' && <InstalledBuild s={s} operate={operate} busy={busy} online={online} dirty={dirty}/>}
       {page === 'Diagnostics' && <Diagnostics s={s} />}
       <footer className="panel-muted p-2 bg-neutral-900">Trusted local network only. Anyone who can reach this interface can change appliance settings.</footer>

@@ -271,8 +271,10 @@ class PhotoBoothActivity:Activity() {
         if(latest==null)return MediaResult(Surface.READY,"Wait for the camera frame",completed=true)
         main.removeCallbacks(idlePrompt)
         busy=true;val gen=generation
+        val frames=mutableListOf<Bitmap>()
+        val settings=s.profile.photo
         fun count(n:Int){
-            if(generation!=gen||!resumed||!runtime.isCurrent(s)){busy=false;return}
+            if(generation!=gen||!resumed||!runtime.isCurrent(s))return
             if(n>0){
                 message.text=n.toString()
                 if(s.profile.photo.countdownSound)runCatching {
@@ -283,12 +285,23 @@ class PhotoBoothActivity:Activity() {
             }
             val bitmap=latest
             if(bitmap==null){busy=false;showIdle("No camera\nframe");return}
-            frozen=true;imageView.setImageBitmap(bitmap);message.text="Saving\nphoto"
+            frames.add(bitmap)
+            frozen=true;imageView.setImageBitmap(bitmap)
             if(s.profile.photo.shutter)runCatching {
                 if(sound==null)sound=MediaActionSound().apply{load(MediaActionSound.SHUTTER_CLICK)}
                 sound?.play(MediaActionSound.SHUTTER_CLICK)
             }
-            runtime.save(s,bitmap){status->
+            if(frames.size<settings.stripCount){
+                message.text="Photo ${frames.size}\nof ${settings.stripCount}"
+                main.postDelayed({
+                    if(generation==gen&&resumed&&runtime.isCurrent(s)){
+                        frozen=false;count(settings.stripInterval)
+                    }
+                },700)
+                return
+            }
+            message.text="Saving\nphoto"
+            runtime.save(s,frames.toList()){status->
                 if(generation==gen&&resumed){
                     message.text=status
                     main.postDelayed({if(generation==gen&&resumed){busy=false;frozen=false;showIdle("Right:\nTake photo");latest?.let(imageView::setImageBitmap)}},1800)

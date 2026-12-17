@@ -22,9 +22,14 @@ data class PhotoSettings(
     val provider:String="catbox",
     val apiKey:String="",
     val expiration:Int=86400,
-    val countdownSound:Boolean=true
+    val countdownSound:Boolean=true,
+    val stripCount:Int=1,
+    val stripInterval:Int=3,
+    val stripGrid:Boolean=false,
+    val timestamp:Boolean=false
 ) {
     init {
+        require(stripCount in 1..4&&stripInterval in 1..10) { "Choose 1 to 4 pictures and 1 to 10 seconds between pictures" }
         require(camera in setOf("front","back")) { "Choose a front or rear camera" }
         require(effects.isNotEmpty() && effects.distinct().size==effects.size) { "Choose at least one unique effect" }
         require(countdown in 0..10) { "Countdown must be 0 to 10 seconds" }
@@ -37,7 +42,7 @@ data class PhotoSettings(
     }
     fun json()=JSONObject().put("camera",camera).put("effectsSchema",2).put("effects",JSONArray(effects.map { it.name }))
         .put("countdown",countdown).put("quality",quality).put("branding",branding).put("shutter",shutter)
-        .put("sharing",sharing).put("provider",provider).put("apiKey",apiKey).put("expiration",expiration).put("countdownSound",countdownSound)
+        .put("sharing",sharing).put("provider",provider).put("apiKey",apiKey).put("expiration",expiration).put("countdownSound",countdownSound).put("stripCount",stripCount).put("stripInterval",stripInterval).put("stripGrid",stripGrid).put("timestamp",timestamp)
     companion object {
         fun parse(j:JSONObject?):PhotoSettings {
             if(j==null)return PhotoSettings()
@@ -52,7 +57,7 @@ data class PhotoSettings(
             return PhotoSettings(j.optString("camera","front"),effects,
                 j.optInt("countdown",3),j.optInt("quality",85),j.optString("branding"),
                 j.optBoolean("shutter",true),j.optBoolean("sharing",false),provider,
-                key,j.optInt("expiration",86400),j.optBoolean("countdownSound",true))
+                key,j.optInt("expiration",86400),j.optBoolean("countdownSound",true),j.optInt("stripCount",1),j.optInt("stripInterval",3),j.optBoolean("stripGrid",false),j.optBoolean("timestamp",false))
         }
     }
 }

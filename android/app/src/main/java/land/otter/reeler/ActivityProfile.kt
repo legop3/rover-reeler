@@ -44,20 +44,22 @@ data class ActivityProfile(
     val buttons: Map<Control,List<ActionStep>> = emptyMap(),
     val sounds: Map<Control,String> = emptyMap(),
     val kind:ActivityKind=ActivityKind.EXTERNAL,
-    val photo:PhotoSettings=PhotoSettings()
+    val photo:PhotoSettings=PhotoSettings(),
+    val idleSeconds:Int=0
 ) {
     init {
         require(id.matches(Regex("[a-z0-9][a-z0-9_-]{0,23}")) && id !in reservedActivityCommands) { "Use a unique recreational command (1 to 24 letters, digits, underscores or hyphens)" }
         require(title.length in 1..60 && title.none { it.isISOControl() }) { "Enter an activity name" }
         require(packageId.length <= 200 && (packageId.isEmpty() || packageId.matches(Regex("[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+")))) { "Invalid app package" }
         require(kind==ActivityKind.EXTERNAL || (packageId.isEmpty() && readyTarget.isEmpty() && startup.isEmpty() && buttons.isEmpty())) { "Native activities use built-in actions, not app selectors" }
+        require(idleSeconds==0||idleSeconds in 15..86400) { "Activity idle timeout must be inherited or 15 to 86400 seconds" }
         validateTarget(readyTarget)
         require(startup.size <= 5) { "Too many startup steps" }
         require(buttons.values.all { it.size <= 5 }) { "Too many button steps" }
         require(sounds.values.all { it in setOf("default","none","beep","ack") }) { "Unknown sound" }
     }
     fun json() = JSONObject().put("id",id).put("title",title).put("packageId",packageId).put("enabled",enabled)
-        .put("kind",kind.name).apply { if(kind==ActivityKind.PHOTO_BOOTH)put("photo",photo.json()) }
+        .put("kind",kind.name).put("idleSeconds",idleSeconds).apply { if(kind==ActivityKind.PHOTO_BOOTH)put("photo",photo.json()) }
         .put("readyTarget",readyTarget).put("startup",JSONArray(startup.map { it.json() }))
         .put("buttons",JSONObject().apply { buttons.forEach { (control,steps) -> put(control.name,JSONArray(steps.map { it.json() })) } })
         .put("sounds",JSONObject().apply { sounds.forEach { (control,sound) -> put(control.name,sound) } })
@@ -70,7 +72,7 @@ data class ActivityProfile(
                 ActionStep.sequence(j.optJSONArray("startup")),
                 Control.entries.associateWith { ActionStep.sequence(raw.optJSONArray(it.name)) }.filterValues { it.isNotEmpty() },
                 Control.entries.associateWith { sound.optString(it.name,"default") }.filterValues { it != "default" },
-                ActivityKind.valueOf(j.optString("kind","EXTERNAL")),PhotoSettings.parse(j.optJSONObject("photo")))
+                ActivityKind.valueOf(j.optString("kind","EXTERNAL")),PhotoSettings.parse(j.optJSONObject("photo")),j.optInt("idleSeconds",0))
         }
         // Previous release's exact factory entries, used only to remove untouched defaults on upgrade.
         internal fun legacyExamples(): List<ActivityProfile> {

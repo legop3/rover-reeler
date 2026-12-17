@@ -108,11 +108,15 @@ internal class PhotoBoothRuntime(
     val countdownActive get()=view?.captureInProgress==true
     /** Capture is a deliberate physical-button operation. Once the shutter
      * fires the photo is preserved even if the activity subsequently exits. */
-    @Synchronized fun save(s:Session,bitmap:Bitmap,callback:(String)->Unit) {
+    @Synchronized fun save(s:Session,frames:List<Bitmap>,callback:(String)->Unit) {
         if(!isCurrent(s)||s.preview||!saving.compareAndSet(false,true)){callback("Photo capture unavailable");return}
         try {
             io.execute {
-                val result=runCatching { library.capture(s.profile,s.server){ bitmap.compress(Bitmap.CompressFormat.JPEG,s.profile.photo.quality,it) } }
+                val result=runCatching {
+                    val bitmap=PhotoStrip.compose(frames,s.profile.photo)
+                    try { library.capture(s.profile,s.server){ bitmap.compress(Bitmap.CompressFormat.JPEG,s.profile.photo.quality,it) } }
+                    finally { if(frames.none { it===bitmap })bitmap.recycle() }
+                }
                 val record=result.getOrNull()
                 if(record!=null)captured()
                 val status=when {

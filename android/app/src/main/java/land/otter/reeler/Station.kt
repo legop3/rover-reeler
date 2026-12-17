@@ -158,13 +158,14 @@ internal class Station(
         chatRequested=null;announce(message);return true
     }
     fun title() = mode().title
+    private fun idleMillis()=(mode().idleSeconds.takeIf { it>0 } ?: config().idleSeconds)*1000L
     private fun remoteViewing(t:Long)=desktopBusy||video?.active==true||t<remoteUntil
     private fun displayHeld(t:Long)=remoteViewing(t)||!booth.canCapture()||booth.countdownActive
     fun phoneOverlay():PhoneOverlay {
         val t=now();val c=config()
         val remote=remoteViewing(t)
         val presentation=if(updateSuspended||!controllerEnabled()||keyguard.isKeyguardLocked)null else
-            cycle.presentation(t,c.idleSeconds*1000L,power.isInteractive,displayHeld(t)||pending!=null,remote,c.command)
+            cycle.presentation(t,idleMillis(),power.isInteractive,displayHeld(t)||pending!=null,remote,c.command)
         return PhoneOverlay(maintenance,presentation)
     }
     fun saveProfile(profile: ActivityProfile,previousId: String) {
@@ -695,7 +696,7 @@ internal class Station(
             if(status!="Asleep"){status="Asleep";changed()}
             return
         }
-        if(cycle.shouldSleep(t,config().idleSeconds*1000L,awake,held)&&pending==null){
+        if(cycle.shouldSleep(t,idleMillis(),awake,held)&&pending==null){
             if(t<nextSleep)return
             nextSleep=t+5000;cycle.sleeping();presses.reset();runtime(mode()).deactivate();startupPending=true
             recoveryNotice.reset()
