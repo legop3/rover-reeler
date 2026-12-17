@@ -6,7 +6,7 @@ import org.junit.Test
 class FeatureWaveTest {
     @Test fun profileTimeoutAndStripSettingsRoundTrip(){
         val p=ActivityProfile("photo","Photo Booth","",kind=ActivityKind.PHOTO_BOOTH,
-            photo=PhotoSettings(stripCount=4,stripInterval=2,stripGrid=true,timestamp=true),idleSeconds=180)
+            photo=PhotoSettings(stripCount=4,stripInterval=2,stripGrid=true,timestamp=true,sessionBranding=true),idleSeconds=180)
         assertEquals(p,ActivityProfile.parse(p.json()))
         assertEquals(0,ActivityProfile.parse(p.json().apply { remove("idleSeconds") }).idleSeconds)
         assertEquals(PhotoStrip.Layout(2,2),PhotoStrip.layout(3,true))

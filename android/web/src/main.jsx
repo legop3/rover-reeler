@@ -185,8 +185,7 @@ function ConfigBackup({s,operate,busy,online,dirty}) {
   const [backup,setBackup]=useState(null),[error,setError]=useState('');
   const disabled=!online||busy||dirty||!s?.config;
   function download(){
-    const url=URL.createObjectURL(new Blob([JSON.stringify({backupVersion:1,config:s.config},null,2)],{type:'application/json'}));
-    const a=document.createElement('a');a.href=url;a.download='reeler-config.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    const a=document.createElement('a');a.href='/api/config/backup';a.download='reeler-config.json';a.click();
   }
   async function choose(file){
     setBackup(null);setError('');
@@ -501,6 +500,7 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
         <Field label="Seconds between pictures"><Input type="number" min={1} max={10} value={value.stripInterval||3} onChange={v=>edit('stripInterval',Number(v))}/></Field>
         <Check label="Grid instead of vertical strip" checked={!!value.stripGrid} onChange={v=>edit('stripGrid',v)}/>
       </>}
+      <Check label="Include MRR server and active rover context" checked={!!value.sessionBranding} onChange={v=>edit('sessionBranding',v)}/>
       <Check label="Add capture timestamp" checked={!!value.timestamp} onChange={v=>edit('timestamp',v)}/>
       <Field label="Optional photo branding"><Input maxLength={60} value={value.branding} onChange={v=>edit('branding',v)} placeholder="Station name or event"/></Field>
       <Check label="Play countdown sounds" checked={value.countdownSound!==false} onChange={v=>edit('countdownSound',v)}/>
@@ -528,7 +528,7 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
   </>;
 }
 function PhotoGallery({s,operate,busy,online}) {
-  const [deleting,setDeleting]=useState(null),[retrying,setRetrying]=useState(null);
+  const [deleting,setDeleting]=useState(null),[retrying,setRetrying]=useState(null),[viewing,setViewing]=useState(null);
   const [offset,setOffset]=useState(0),[older,setOlder]=useState(null),[pageError,setPageError]=useState('');
   const photos=s?.photos;
   const pageSize=photos?.pageSize||24,total=photos?.total||0;
@@ -558,14 +558,14 @@ function PhotoGallery({s,operate,busy,online}) {
     {!total&&<Muted>No photos captured yet.</Muted>}
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
       {items.map(photo=><div className="border border-neutral-700 rounded p-2 space-y-2" key={photo.id}>
-        {photo.downloadable?<a href={'/api/photos/'+photo.id+'.jpg'} target="_blank" rel="noreferrer"><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={'/api/photos/'+photo.id+'.jpg'}/></a>:<Muted>{photo.storage==='HOSTED'?'Hosted only. No local image was saved.':'No retained local image.'}</Muted>}
+        {photo.downloadable?<button type="button" className="block w-full" onClick={()=>setViewing(photo.id)}><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={'/api/photos/'+photo.id+'.jpg'}/></button>:<Muted>{photo.storage==='HOSTED'?'Hosted only. No local image was saved.':'No retained local image.'}</Muted>}
         <p className="text-sm">{photo.title} · {new Date(photo.created).toLocaleString()}</p>
         <p className="font-semibold">{status[photo.state]||photo.state}</p>
         {photo.storage==='MEMORY'&&<Muted>Temporary memory only. Not saved to disk.</Muted>}
         {photo.detail&&<Muted>{photo.detail}</Muted>}
         {photo.url&&<a className="text-sm break-all" href={photo.url} target="_blank" rel="noreferrer">Hosted image</a>}
         <div className="flex flex-wrap gap-2">
-          {photo.downloadable&&<a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg'} download={'reeler-'+photo.id+'.jpg'}>Download</a>}
+          {photo.downloadable&&<a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg?download=1'} download={'reeler-'+photo.id+'.jpg'}>Download</a>}
           {(photo.downloadable||photo.url)&&['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED','SHARED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>{photo.state==='SHARED'?'Send to chat again':'Share / retry'}</Button>}
           {!['UPLOADING','POSTING'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setDeleting(photo.id)}>{photo.downloadable?'Delete local copy':'Remove record'}</Button>}
         </div>
@@ -573,6 +573,10 @@ function PhotoGallery({s,operate,busy,online}) {
         {deleting===photo.id&&<div className="space-y-2"><Muted>Remove this photo from Reeler permanently? Hosted copies are not removed.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('deletePhoto',{id:photo.id}))setDeleting(null);}}>Confirm deletion</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
       </div>)}
     </div>
+    {viewing&&<div role="dialog" aria-label="Full-size photo" className="fixed inset-0 z-50 flex flex-col bg-black p-2">
+      <Button onClick={()=>setViewing(null)}>Close photo</Button>
+      <img className="min-h-0 flex-1 w-full object-contain" alt="Full-size captured photo" src={'/api/photos/'+viewing+'.jpg'}/>
+    </div>}
     {total>pageSize&&<div className="flex flex-wrap items-center gap-2">
       <Button disabled={current===0} onClick={()=>setOffset(Math.max(0,current-pageSize))}>Newer photos</Button>
       <Muted>{current+1}–{Math.min(current+pageSize,total)} of {total}</Muted>
@@ -808,7 +812,7 @@ function App() {
     saving.current = true; generation.current++; setBusy(true); setNotice('');
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12000);
     try {
-      const value = await api('station', {operation, ...fields}, controller.signal);
+      const value = operation==='restoreConfig'?await api('config/restore',fields.backup,controller.signal):await api('station', {operation, ...fields}, controller.signal);
       setState(value); acceptConfig(value.config); setNotice(''); return true;
     } catch (e) { setNotice('Operation failed: ' + e.message); return false; }
     finally { clearTimeout(timer); saving.current = false; setBusy(false); }

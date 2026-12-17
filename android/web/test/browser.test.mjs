@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 test('bundled MRR interface loads, polls, edits and saves using the phone API', { timeout: 60000 }, async () => {
   const dir = resolve(process.env.REELER_WEB_OUT || '../app/build/generated/reelerWebAssets/web');
   const initial = { server: 'https://mrr.example', nickname: 'Reeler', command: 'reeler', alerts: true,
-    lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true, idleSeconds: 120, feedback: true, powerAnnouncements:'ALL' };
+    lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true, idleSeconds: 120, feedback: true, powerAnnouncements:'ALL',attention:{beacon:true,beaconSeconds:30,screen:true,torch:true,beep:true,attract:false,intervalSeconds:300,attractSeconds:15,audienceOnly:true,attractSound:false} };
   const state = { config: { ...initial }, root: true, rootStatus: 'Root granted', overlayAvailable: true,
     provisioning:{busy:false,ready:true,checks:[{label:'Accessibility',ready:true},{label:'Camera',ready:true},{label:'Bluetooth scanning',ready:true}]},
     mrr: 'Connected as spectator', mrrReady: true, serverMode: 'open', activity: 'Setup', battery: 78,
@@ -103,6 +103,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       }
       if (req.url === '/api/station') {
         const data = JSON.parse(body);
+        if(data.operation==='retryPhoto')assert.equal(data.id,'a'.repeat(32));
         if(data.operation==='checkUpdate'){
           updateOperations.push('check');state.update.phase='AVAILABLE';
         }
@@ -133,6 +134,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
           assert.equal(data.profile.id,'photo');assert.equal(data.profile.enabled,true);
           assert.equal(data.profile.packageId,'');assert.deepEqual(data.profile.buttons,{});
           assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.countdownSound,false);assert.equal(data.profile.photo.sharing,true);assert.equal(data.profile.photo.provider,'catbox');assert.equal(data.profile.photo.apiKey,'');
+          assert.equal(data.profile.photo.stripCount,3);assert.equal(data.profile.photo.stripInterval,2);assert.equal(data.profile.photo.stripGrid,true);assert.equal(data.profile.photo.sessionBranding,true);
           booths++;state.station.available.push({...data.profile,installed:true,available:true,unavailableReason:''});
         } else if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
@@ -273,6 +275,10 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByLabel('Countdown (seconds)',{exact:true}).fill('4');
     assert.equal(await page.getByLabel('Play countdown sounds').isChecked(),true);
     await page.getByLabel('Play countdown sounds').uncheck();
+    await page.getByLabel('Pictures per capture').selectOption('3');
+    await page.getByLabel('Seconds between pictures').fill('2');
+    await page.getByLabel('Grid instead of vertical strip').check();
+    await page.getByLabel('Include MRR server and active rover context').check();
     await page.getByLabel('Upload captured photos and post them in MRR chat').check();
     assert.equal(await page.getByLabel('Hosting provider').inputValue(),'catbox');
     assert.equal(await page.getByLabel('ImgBB API key').count(),0);
@@ -283,8 +289,11 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('132.0 MB stored locally. No library quota. Local photos are never evicted automatically.',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Older photos',exact:true}).click();
     await page.getByText('Hosted only. No local image was saved.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Send to chat again',exact:true}).click();
+    await page.getByRole('button',{name:'Confirm share',exact:true}).click();
     await page.getByRole('button',{name:'Newer photos',exact:true}).click();
     assert.equal(booths,1);
+    await page.getByRole('button',{name:'Activities',exact:true}).click();
     await page.getByRole('button',{name:'Preview Photo Booth',exact:true}).click();
     await page.getByText('Launch requested; check the phone screen',{exact:true}).waitFor();
     state.station.maintenance=false;state.station.status='Ready';state.station.ready=true;

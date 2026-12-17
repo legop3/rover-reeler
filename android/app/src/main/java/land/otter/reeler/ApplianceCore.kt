@@ -41,7 +41,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
     private val photos=PhotoLibrary(File(context.filesDir,"photos"))
     private val sharing=PhotoSharing(photos,{config},{mrr.ready},mrr::sendConfirmed,::enqueue,::publish,::log)
     private val booth=PhotoBoothRuntime(context,root,photos,{config.server},{enqueue { publish() }},
-        {enqueue { log("Photo Booth captured a photo");publish() }})
+        {enqueue { log("Photo Booth captured a photo");publish() }},mrr::audience)
     private val station = Station(context, executor, root, { config }, { rootOk && root.alive && configError == null },
         ::persistStation, ::stationChanged, ::stationEvent, mrr::send, booth,mrr::audience)
     private val updater=AppUpdater(context,root,::enqueue,::publish,{config.autoUpdate},
@@ -92,6 +92,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
         return true
     }
     fun state(): String = snapshot
+    fun configBackup():String=JSONObject().put("backupVersion",1).put("config",JSONObject(snapshot).getJSONObject("config")).toString(2)
     internal fun photoSource(id:String)=photos.source(id)
     fun photoPage(offset:Int)=photos.json(offset).toString()
     fun save(raw: String): String {

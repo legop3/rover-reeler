@@ -177,7 +177,7 @@ internal class Station(
                     add("Press a\nbutton")
                     add("Chat:\n${c.command}")
                     c.profiles.filter { it.enabled }.forEach { add(it.title) }
-                    if(a.connected&&a.drivers>0)add("${a.drivers}\ndriving")
+                    if(a.connected&&a.undockedDrivers>0)add("${a.undockedDrivers}\ndriving")
                     if(a.objective.isNotBlank())add(a.objective)
                 }
                 prompts[((t-run.start)/3000L%prompts.size).toInt()]
@@ -189,7 +189,7 @@ internal class Station(
         return PhoneOverlay(maintenance,presentation)
     }
     private fun startAttention(kind:AttentionKind,t:Long):Boolean {
-        if(!enabled()||workerBusy||remoteViewing(t)||pending!=null||!booth.canCapture()||booth.countdownActive)return false
+        if(!enabled()||workerBusy||remoteViewing(t)||pending!=null||!booth.canCapture()||booth.countdownActive||MediaAccess.connected==null)return false
         val s=config().attention
         if(!attention.start(kind,t,!power.isInteractive,s))return false
         if(mode().kind==ActivityKind.PHOTO_BOOTH){booth.deactivate();startupPending=true;cycle.preparing()}

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * runtime owns a generation-scoped session; Station owns the lifecycle. */
 internal class PhotoBoothRuntime(
     private val context:Context,private val root:RootAccess,private val library:PhotoLibrary,
-    private val server:()->String,private val changed:()->Unit,private val captured:()->Unit
+    private val server:()->String,private val changed:()->Unit,private val captured:()->Unit,private val audience:()->Audience
 ):ActivityRuntime,AutoCloseable {
     data class Session(val profile:ActivityProfile,val preview:Boolean,val server:String)
     companion object {
@@ -110,10 +110,12 @@ internal class PhotoBoothRuntime(
      * fires the photo is preserved even if the activity subsequently exits. */
     @Synchronized fun save(s:Session,frames:List<Bitmap>,callback:(String)->Unit) {
         if(!isCurrent(s)||s.preview||!saving.compareAndSet(false,true)){callback("Photo capture unavailable");return}
+        val contextAtCapture=audience()
+        val capturedAt=System.currentTimeMillis()
         try {
             io.execute {
                 val result=runCatching {
-                    val bitmap=PhotoStrip.compose(frames,s.profile.photo)
+                    val bitmap=PhotoStrip.compose(frames,s.profile.photo,contextAtCapture,s.server,capturedAt)
                     try { library.capture(s.profile,s.server){ bitmap.compress(Bitmap.CompressFormat.JPEG,s.profile.photo.quality,it) } }
                     finally { if(frames.none { it===bitmap })bitmap.recycle() }
                 }

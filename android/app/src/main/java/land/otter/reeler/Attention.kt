@@ -19,17 +19,36 @@ data class AttentionSettings(
     }
 }
 
-internal data class Audience(val drivers:Int=0,val users:Int=0,val rovers:Int=0,val objective:String="",val timezone:String="",val connected:Boolean=false){
-    fun json()=JSONObject().put("drivers",drivers).put("users",users).put("rovers",rovers).put("objective",objective).put("timezone",timezone).put("connected",connected)
+internal data class AudienceRover(val id:String,val name:String,val color:String,val docked:Boolean)
+internal data class AudienceDriver(val socketId:String,val nickname:String,val roverId:String)
+internal data class Audience(val drivers:Int=0,val users:Int=0,val rovers:Int=0,val objective:String="",val timezone:String="",val connected:Boolean=false,
+    val activeRovers:List<AudienceRover> = emptyList(),val driverAssignments:List<AudienceDriver> = emptyList()){
+    val undockedDrivers get()=driverAssignments.count { d->activeRovers.any { it.id==d.roverId&&!it.docked } }
+    fun requester(socketId:String):String? {
+        if(socketId.isBlank())return null
+        val driver=driverAssignments.firstOrNull { it.socketId==socketId } ?: return null
+        val rover=activeRovers.firstOrNull { it.id==driver.roverId } ?: return null
+        return "${driver.nickname} (${rover.name})"
+    }
+    fun json()=JSONObject().put("drivers",drivers).put("users",users).put("rovers",rovers).put("objective",objective).put("timezone",timezone).put("connected",connected).put("undockedDrivers",undockedDrivers).put("activeRovers",org.json.JSONArray(activeRovers.map { JSONObject().put("name",it.name).put("color",it.color).put("docked",it.docked) }))
     companion object {
         fun from(node:com.fasterxml.jackson.databind.JsonNode?):Audience{
             if(node==null||!node.isObject)return Audience()
             val roster=node.path("roster").filter { it.path("id").isTextual }
             val ids=roster.map { it.path("id").asText() }.toSet()
             val users=node.path("users").filter { it.isObject }
-            val drivers=users.filter { it.path("role").asText()!="spectator"&&it.path("roverId").asText() in ids }.size
+            fun clean(s:String)=s.filterNot(Char::isISOControl).take(60).trim()
+            val assignments=users.filter { it.path("role").asText()!="spectator"&&it.path("roverId").asText() in ids }.map {
+                AudienceDriver(it.path("socketId").asText(""),clean(it.path("nickname").asText("")).ifBlank { "Driver" },it.path("roverId").asText())
+            }
+            val driven=assignments.map { it.roverId }.toSet()
+            val active=roster.filter { it.path("id").asText() in driven }.map {
+                val id=it.path("id").asText()
+                AudienceRover(id,clean(it.path("name").asText(id)),it.path("color").asText("").take(20),
+                    it.path("roverState").path("docked").asBoolean(false)||it.path("roverState").path("battery").path("charging").asBoolean(false))
+            }
             val objective=node.path("globalObjective").let { if(it.isTextual)it.asText() else it.path("text").asText("") }
-            return Audience(drivers,users.size,roster.size,objective.filterNot(Char::isISOControl).take(100),node.path("timezone").asText(""),true)
+            return Audience(assignments.size,users.size,roster.size,objective.filterNot(Char::isISOControl).take(100),node.path("timezone").asText(""),true,active,assignments)
         }
     }
 }
@@ -52,7 +71,7 @@ internal class AttentionCycle {
         nextAttract=now+s.intervalSeconds*1000L
         return true
     }
-    fun due(now:Long,s:AttentionSettings,audience:Audience)=s.attract&&now>=nextAttract&&(!s.audienceOnly||(audience.connected&&audience.drivers>0))
+    fun due(now:Long,s:AttentionSettings,audience:Audience)=s.attract&&now>=nextAttract&&(!s.audienceOnly||(audience.connected&&audience.undockedDrivers>0))
     fun defer(now:Long,s:AttentionSettings){nextAttract=now+s.intervalSeconds*1000L}
     fun stop():AttentionRun?=run.also { run=null }
 }

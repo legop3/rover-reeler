@@ -27,6 +27,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                     "/app.js" -> asset("app.js", "application/javascript; charset=utf-8")
                     "/style.css" -> asset("style.css", "text/css; charset=utf-8")
                     "/api/state" -> response(Response.Status.OK, "application/json", core.state())
+                    "/api/config/backup" -> response(Response.Status.OK,"application/json",core.configBackup()).apply { addHeader("Content-Disposition","attachment; filename=reeler-config.json") }
                     "/api/photos" -> response(Response.Status.OK,"application/json",core.photoPage(session.parameters["offset"]?.firstOrNull()?.toIntOrNull()?.coerceAtLeast(0) ?: 0))
                     else -> {
                         val path=session.uri
@@ -34,6 +35,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                         val source=match?.groupValues?.get(1)?.let(core::photoSource)
                         if(source!=null)newFixedLengthResponse(Response.Status.OK,"image/jpeg",source.open(),source.length).apply {
                             addHeader("Cache-Control","no-store");addHeader("X-Content-Type-Options","nosniff")
+                            if(session.parameters["download"]?.firstOrNull()=="1")addHeader("Content-Disposition","attachment; filename=reeler-${match!!.groupValues[1]}.jpg")
                         } else json(Response.Status.NOT_FOUND,error("Not found"))
                     }
                 }
@@ -45,7 +47,8 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                     return json(Response.Status.FORBIDDEN, error("Cross-origin request rejected"))
                 }
                 val length = session.headers["content-length"]?.toIntOrNull()
-                if (length == null || length !in 2..65536 || session.headers["transfer-encoding"] != null ||
+                val maxBody=if(session.uri=="/api/config/restore")1048576 else 65536
+                if (length == null || length !in 2..maxBody || session.headers["transfer-encoding"] != null ||
                     session.headers["content-type"]?.substringBefore(";") != "application/json") {
                     return json(Response.Status.BAD_REQUEST, error("Expected a small JSON request"))
                 }
@@ -55,6 +58,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                 when (session.uri) {
                     "/api/config" -> response(Response.Status.OK, "application/json", core.save(body))
                     "/api/station" -> response(Response.Status.OK, "application/json", core.operate(body))
+                    "/api/config/restore" -> response(Response.Status.OK,"application/json",core.operate(JSONObject().put("operation","restoreConfig").put("backup",JSONObject(body)).toString()))
                     "/api/desktop" -> response(Response.Status.OK, "application/json", core.desktop(body,
                         (host=="127.0.0.1:$PORT" || host=="localhost:$PORT") && session.headers["user-agent"].orEmpty().contains("RoverReelerLocal")))
                     "/api/video" -> {

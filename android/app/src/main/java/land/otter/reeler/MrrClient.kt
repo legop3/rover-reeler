@@ -32,7 +32,9 @@ class MrrClient(
     var ready = false
         private set
     val mode: String? get() = session?.get("mode")?.asText()
-    internal fun audience()=Audience.from(session.takeIf { ready&&!resyncPending })
+    @Volatile private var currentAudience=Audience()
+    internal fun audience()=currentAudience
+    private fun refreshAudience(){currentAudience=Audience.from(session.takeIf { ready&&!resyncPending })}
 
     fun configure(next: Config, root: Boolean) {
         val same = config.server == next.server && config.nickname == next.nickname &&
@@ -71,6 +73,7 @@ class MrrClient(
                         if (roleError != null) setupFailed(roleError, client, epoch)
                         else {
                             ready = true
+                            refreshAudience()
                             state = "Connected as spectator"
                             log("MRR spectator connected")
                             changed()
@@ -96,6 +99,7 @@ class MrrClient(
                     session = mapper.readTree(snapshot.toString())
                     revision = nextRevision.toLong()
                     resyncPending = false
+                    refreshAudience()
                     changed()
                 } catch (_: Exception) { requestResync(client) }
             }
@@ -108,6 +112,7 @@ class MrrClient(
                         require(rev == (revision ?: -1L) + 1)
                         session = JsonPatch.fromJson(mapper.readTree(payload.getJSONArray("operations").toString())).apply(current)
                         revision = rev
+                        refreshAudience()
                         changed()
                     } catch (_: Exception) { requestResync(client) }
                 }
@@ -124,7 +129,10 @@ class MrrClient(
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (command != null && now - lastReplyAt >= 1500) {
                         lastReplyAt = now
-                        send(onCommand(command))
+                        val response=onCommand(command)
+                        // Only a current public session assignment identifies a chat requester.
+                        val who=if(command in config.profiles.map { it.id })audience().requester(msg.optString("socketId")) else null
+                        send(if(who==null)response else "$who: $response")
                     }
                 }
             }
@@ -157,6 +165,7 @@ class MrrClient(
 
     private fun setupFailed(error: String, client: Socket, epoch: Long) {
         ready = false
+        refreshAudience()
         state = "Spectator setup rejected: ${error.take(160)}"
         log(state)
         changed()
@@ -171,6 +180,7 @@ class MrrClient(
     private fun requestResync(client: Socket) {
         session = null
         revision = null
+        refreshAudience()
         if (!resyncPending) {
             resyncPending = true
             client.emit("session:resync")
@@ -220,6 +230,7 @@ class MrrClient(
         session = null
         revision = null
         resyncPending = false
+        refreshAudience()
     }
     fun close() {
         val old = socket
