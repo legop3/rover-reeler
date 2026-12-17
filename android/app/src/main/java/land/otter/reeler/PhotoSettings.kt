@@ -18,7 +18,8 @@ data class PhotoSettings(
     val sharing:Boolean=false,
     val provider:String="catbox",
     val apiKey:String="",
-    val expiration:Int=86400
+    val expiration:Int=86400,
+    val countdownSound:Boolean=true
 ) {
     init {
         require(camera in setOf("front","back")) { "Choose a front or rear camera" }
@@ -33,7 +34,7 @@ data class PhotoSettings(
     }
     fun json()=JSONObject().put("camera",camera).put("effects",JSONArray(effects.map { it.name }))
         .put("countdown",countdown).put("quality",quality).put("branding",branding).put("shutter",shutter)
-        .put("sharing",sharing).put("provider",provider).put("apiKey",apiKey).put("expiration",expiration)
+        .put("sharing",sharing).put("provider",provider).put("apiKey",apiKey).put("expiration",expiration).put("countdownSound",countdownSound)
     companion object {
         fun parse(j:JSONObject?):PhotoSettings {
             if(j==null)return PhotoSettings()
@@ -44,7 +45,7 @@ data class PhotoSettings(
                 if(raw==null)PhotoEffect.entries.toList() else (0 until raw.length()).map { PhotoEffect.valueOf(raw.getString(it)) },
                 j.optInt("countdown",3),j.optInt("quality",85),j.optString("branding"),
                 j.optBoolean("shutter",true),j.optBoolean("sharing",false),provider,
-                key,j.optInt("expiration",86400))
+                key,j.optInt("expiration",86400),j.optBoolean("countdownSound",true))
         }
     }
 }

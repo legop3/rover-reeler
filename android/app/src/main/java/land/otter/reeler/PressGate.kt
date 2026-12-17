@@ -1,42 +1,50 @@
 package land.otter.reeler
 
-/** A bounded, single-use physical request. No action queue or automatic repeat. */
+/** Ordered, bounded physical edges. A gesture is never interrupted by the
+ * next press, but receiving presses does not wait for action completion.
+ * Short-lived ordinary requests prevent a long backlog from acting later.
+ * The first press during preparation has its own bounded wake deadline. */
 class PressGate {
-    data class Request(val control: Control, val expires: Long, val accepted:Long=expires-20000L)
-    private val edges = mutableMapOf<Control, Long>()
-    private var lastDispatch = -1000L
-    var pending: Request? = null
+    companion object {
+        const val MAX_PENDING=4
+        const val LIVE_TTL=3000L
+        const val PREPARE_TTL=60000L
+        const val DEBOUNCE=60L
+    }
+    data class Request(val control:Control,val expires:Long,val accepted:Long,val preparing:Boolean)
+    private val edges=mutableMapOf<Control,Long>()
+    private val requests=ArrayDeque<Request>()
+    val pending:Request? get()=requests.firstOrNull()
+    val size:Int get()=requests.size
+    var rejected=0L
         private set
-    fun offer(control: Control, now: Long): Boolean {
-        if (now - (edges[control] ?: -1000L) < 180L) return false
-        edges[control] = now
-        if (pending != null || now - lastDispatch < 350L) return false
-        pending = Request(control, now + 20000L)
+    var expired=0L
+        private set
+    fun offer(control:Control,now:Long,preparing:Boolean=false):Boolean {
+        expire(now)
+        if(now-(edges[control] ?: Long.MIN_VALUE/2)<DEBOUNCE){rejected++;return false}
+        edges[control]=now
+        if(requests.size>=MAX_PENDING){rejected++;return false}
+        val wake=preparing&&requests.isEmpty()
+        requests.addLast(Request(control,now+if(wake)PREPARE_TTL else LIVE_TTL,now,wake))
         return true
     }
-    /** Preparation has bounded launch and target waits. Extend only the
-     * original physical request, never create another or extend indefinitely. */
-    fun allowPreparation(now:Long) {
-        val request=pending ?: return
-        if(now<request.expires)pending=request.copy(expires=request.accepted+60000L)
+    fun expire(now:Long):Boolean {
+        val before=requests.size
+        requests.removeAll { now>=it.expires }
+        expired+=(before-requests.size)
+        return before!=requests.size
     }
-    fun expire(now: Long): Boolean {
-        if (pending?.let { now >= it.expires } != true) return false
-        pending = null
-        return true
+    fun take(now:Long):Request? {
+        expire(now)
+        return requests.removeFirstOrNull()
     }
-    fun take(now: Long): Request? {
-        if (expire(now)) return null
-        val value = pending ?: return null
-        pending = null
-        lastDispatch = now
-        return value
-    }
-    /** Only restore a request when the runtime explicitly says that no
-     * action started. Never replace a newer pending physical request. */
+    /** Only an explicitly unstarted request may return to the queue. Preserve
+     * its original deadline and ordering, never replay uncertain dispatches. */
     fun restore(request:Request,now:Long):Boolean {
-        if(pending!=null||now>=request.expires)return false
-        pending=request;return true
+        expire(now)
+        if(now>=request.expires||requests.size>=MAX_PENDING||request in requests)return false
+        requests.addFirst(request);return true
     }
-    fun reset() { pending = null; edges.clear(); lastDispatch = -1000L }
+    fun reset(){requests.clear();edges.clear()}
 }

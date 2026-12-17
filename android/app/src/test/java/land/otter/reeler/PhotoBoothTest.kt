@@ -21,6 +21,8 @@ class PhotoBoothTest {
         assertFails { native.copy(packageId="org.example.other") }
         assertFails { PhotoSettings(effects=emptyList()) }
         assertFails { PhotoSettings(sharing=true,provider="imgbb") }
+        assertTrue(PhotoSettings.parse(JSONObject()).countdownSound)
+        assertFalse(PhotoSettings.parse(PhotoSettings(countdownSound=false).json()).countdownSound)
         assertEquals("catbox",PhotoSettings(sharing=true).provider)
         assertEquals("catbox",PhotoSettings.parse(JSONObject().put("provider","imgbb")).provider)
         assertEquals("imgbb",PhotoSettings.parse(JSONObject().put("provider","imgbb").put("apiKey","oldkey").put("sharing",true)).provider)

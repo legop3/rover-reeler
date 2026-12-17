@@ -47,7 +47,9 @@ class MediaAccess : AccessibilityService() {
         val task = FutureTask(block); main.post(task)
         return try { task.get(3,TimeUnit.SECONDS) } finally { task.cancel(false) }
     }
-    private data class Page(val surface: Surface,val nodes: List<AccessibilityNodeInfo> = emptyList(),val bounds: Rect = Rect(),val parents:List<Int> = emptyList())
+    private class Page(var surface: Surface,val nodes: List<AccessibilityNodeInfo> = emptyList(),val bounds: Rect = Rect(),val parents:List<Int> = emptyList()) {
+        var identityCache:Pair<List<AccessibilityNodeInfo>,List<ElementIdentity>>?=null
+    }
     private fun labels(n: AccessibilityNodeInfo) =
         listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     private fun matches(n: AccessibilityNodeInfo,target: String): Boolean {
@@ -60,7 +62,7 @@ class MediaAccess : AccessibilityService() {
     }
     private fun inspect(profile: ActivityProfile): Page {
         val active = rootInActiveWindow ?: return Page(Surface.UNKNOWN)
-        val activeWindow=windows.firstOrNull { it.id==active.windowId }
+        val activeWindow=if(active.packageName?.toString()==packageName)windows.firstOrNull { it.id==active.windowId } else null
         // An explicit teaching overlay can be the last touched window. Only
         // resolve through our own overlay to the focused application.
         val root=if(active.packageName?.toString()==packageName &&
@@ -93,7 +95,8 @@ class MediaAccess : AccessibilityService() {
         val bounds = Rect().also { root.getBoundsInScreen(it) }
         val page=Page(Surface.HOME,nodes,bounds,parents)
         val ready = profile.readyTarget.isBlank() || resolve(page,profile.readyTarget)!=null
-        return page.copy(surface=if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME)
+        page.surface=if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME
+        return page
     }
     private fun click(n: AccessibilityNodeInfo,profile: ActivityProfile): Boolean {
         var node: AccessibilityNodeInfo?=n
@@ -128,12 +131,13 @@ class MediaAccess : AccessibilityService() {
     private fun safe(value:CharSequence?) = value?.toString()?.trim()?.takeIf { it.length<=180 && it.none(Char::isISOControl) }.orEmpty()
     private fun usable(n:AccessibilityNodeInfo)=n.isVisibleToUser && !n.isPassword && !n.isEditable && n.isEnabled
     private fun identities(page:Page):Pair<List<AccessibilityNodeInfo>,List<ElementIdentity>> {
+        page.identityCache?.let { return it }
         val all=page.nodes.map { node->
             if(node.isPassword || node.isEditable)ElementIdentity()
             else ElementIdentity(safe(node.viewIdResourceName),safe(node.text),safe(node.contentDescription),safe(node.className))
         }
         val visible=page.nodes.indices.filter { usable(page.nodes[it]) }
-        return visible.map { page.nodes[it] } to visible.map { index->
+        val result=visible.map { page.nodes[it] } to visible.map { index->
             var parent=page.parents[index]
             val scope=ArrayList<String>()
             repeat(5) {
@@ -146,6 +150,8 @@ class MediaAccess : AccessibilityService() {
             }
             all[index].copy(context=scope)
         }
+        page.identityCache=result
+        return result
     }
     private fun clickable(n:AccessibilityNodeInfo,profile:ActivityProfile):Boolean {
         var node:AccessibilityNodeInfo?=n
@@ -337,35 +343,45 @@ class MediaAccess : AccessibilityService() {
         ActionStep(if(g.swipe) StepKind.SWIPE else StepKind.TAP,x=x(g.x),y=y(g.y),
             toX=x(g.toX),toY=y(g.toY),duration=g.duration)
     }
-    private fun step(profile: ActivityProfile,s: ActionStep,root: RootAccess,allowed: ()->Boolean): Boolean {
-        if(!allowed()) return false
-        if(s.kind==StepKind.WAIT) {
-            if(probe(profile).surface !in setOf(Surface.READY,Surface.HOME)) return false
-            Thread.sleep(s.duration.toLong()); return allowed()
-        }
-        if(s.kind==StepKind.KEY) {
-            return probe(profile).surface in setOf(Surface.READY,Surface.HOME) && allowed() && root.key(s.key).ok
-        }
-        if(s.kind==StepKind.CLICK) return onMain {
-            if(!allowed()) return@onMain false
+    private data class StepPlan(val surface:Surface,val valid:Boolean,val touch:ScreenGesture?=null,val preflightRejected:Boolean=false)
+    /** Resolve readiness and the current step against ONE fresh snapshot.
+     * Semantic clicks execute on the same main-thread turn as resolution.
+     * No hierarchy or node is reused across separate physical presses. */
+    private fun step(profile:ActivityProfile,s:ActionStep,root:RootAccess,allowed:()->Boolean,requireReady:Boolean):StepPlan {
+        if(!allowed())return StepPlan(Surface.UNKNOWN,false)
+        val plan=onMain {
+            if(!allowed())return@onMain StepPlan(Surface.UNKNOWN,false)
             val page=inspect(profile)
-            if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain false
-            val node=resolve(page,s.target) ?: return@onMain false
-            allowed() && click(node,profile)
+            if(requireReady&&page.surface!=Surface.READY)return@onMain StepPlan(page.surface,false,preflightRejected=true)
+            if(page.surface !in setOf(Surface.READY,Surface.HOME))return@onMain StepPlan(page.surface,false)
+            when(s.kind){
+                StepKind.CLICK -> {
+                    val node=resolve(page,s.target)
+                    StepPlan(page.surface,node!=null&&allowed()&&click(node,profile))
+                }
+                StepKind.TAP,StepKind.SWIPE -> {
+                    val b=page.bounds
+                    if(b.width()<50||b.height()<50)return@onMain StepPlan(page.surface,false)
+                    fun x(v:Int)=(b.left+b.width()*v/100f).roundToInt()
+                    fun y(v:Int)=(b.top+b.height()*v/100f).roundToInt()
+                    StepPlan(page.surface,true,ScreenGesture(x(s.x),y(s.y),x(s.toX),y(s.toY),s.duration,s.kind==StepKind.SWIPE))
+                }
+                else -> StepPlan(page.surface,true)
+            }
         }
-        // Use exactly the same privileged touch path as remote maintenance.
-        val points=onMain {
-            if(!allowed()) return@onMain null
-            val page=inspect(profile)
-            if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain null
-            val b=page.bounds
-            if(b.width()<50 || b.height()<50) return@onMain null
-            fun x(v:Int)=(b.left+b.width()*v/100f).roundToInt()
-            fun y(v:Int)=(b.top+b.height()*v/100f).roundToInt()
-            intArrayOf(x(s.x),y(s.y),x(s.toX),y(s.toY))
-        } ?: return false
-        if(!allowed())return false
-        return dispatchTouch(ScreenGesture(points[0],points[1],points[2],points[3],s.duration,s.kind==StepKind.SWIPE),allowed)
+        if(!plan.valid||!allowed())return plan.copy(valid=false)
+        val ok=when(s.kind){
+            StepKind.WAIT -> {
+                val deadline=android.os.SystemClock.elapsedRealtime()+s.duration
+                while(allowed()&&android.os.SystemClock.elapsedRealtime()<deadline)
+                    Thread.sleep((deadline-android.os.SystemClock.elapsedRealtime()).coerceIn(1,50))
+                allowed()
+            }
+            StepKind.KEY -> root.key(s.key).ok
+            StepKind.TAP,StepKind.SWIPE -> dispatchTouch(plan.touch!!,allowed)
+            StepKind.CLICK -> true
+        }
+        return plan.copy(valid=ok)
     }
     /** Startup screens can load asynchronously. Wait for a semantic target,
      * but never retry a click that might already have been executed. */
@@ -386,8 +402,9 @@ class MediaAccess : AccessibilityService() {
         }
         return false
     }
-    fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean,waitForStartupTargets:Boolean=false): MediaResult {
+    fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean,waitForStartupTargets:Boolean=false,physical:Boolean=false): MediaResult {
         var dispatched=false
+        var lastSurface=Surface.UNKNOWN
         for((index,s) in steps.withIndex()) {
             if(!allowed()) return MediaResult(Surface.UNKNOWN,"Action cancelled",dispatched)
             if(waitForStartupTargets && s.kind==StepKind.CLICK && !awaitStartupTarget(profile,s.target,allowed)) {
@@ -395,19 +412,21 @@ class MediaAccess : AccessibilityService() {
                 val label=runCatching { ElementSelector.decode(s.target)?.label() }.getOrNull() ?: s.target
                 return MediaResult(state.surface,"Startup step ${index+1}: element '${label.take(100)}' not available. ${state.message}",dispatched)
             }
-            if(!step(profile,s,root,allowed)) {
+            val result=step(profile,s,root,allowed,physical&&index==0)
+            lastSurface=result.surface
+            if(result.preflightRejected)return MediaResult(result.surface,"Activity screen is not ready",notStarted=true)
+            if(!result.valid) {
                 val state=probe(profile)
                 return MediaResult(state.surface,"Action stopped: ${state.message}. Check configured target or gesture.",dispatched)
             }
             if(s.kind!=StepKind.WAIT) dispatched=true
             if(index<steps.lastIndex && (s.kind==StepKind.CLICK || s.kind==StepKind.KEY)) Thread.sleep(120)
         }
-        val state=probe(profile)
-        return MediaResult(state.surface,if(steps.isEmpty()) "No action assigned" else "Configured action completed",dispatched,completed=true)
+        // The physical path needs no redundant post-action scan. The
+        // station probes when idle and the next press validates afresh.
+        val surface=if(physical&&steps.isNotEmpty())lastSurface else probe(profile).surface
+        return MediaResult(surface,if(steps.isEmpty()) "No action assigned" else "Configured action completed",dispatched,completed=true)
     }
-    fun perform(profile: ActivityProfile,control: Control,root: RootAccess,allowed: ()->Boolean): MediaResult {
-        val state=probe(profile)
-        if(state.surface!=Surface.READY) return state.copy(notStarted=true)
-        return runSequence(profile,profile.buttons[control].orEmpty(),root,allowed)
-    }
+    fun perform(profile: ActivityProfile,control: Control,root: RootAccess,allowed: ()->Boolean): MediaResult =
+        runSequence(profile,profile.buttons[control].orEmpty(),root,allowed,physical=true)
 }

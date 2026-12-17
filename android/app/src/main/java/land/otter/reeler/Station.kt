@@ -14,7 +14,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Core executor owns all state; workers do bounded I/O. Generation checks
  * prevent stale physical actions after maintenance or activity changes. */
@@ -73,6 +74,7 @@ internal class Station(
     private var ready = false
     private var accepted = 0L
     private var dispatched = 0L
+    private val inputOverflow=AtomicLong()
     private var lastAction:JSONObject?=null
     private val missingSince = mutableMapOf<String, Long>()
     private val missingReported = mutableSetOf<String>()
@@ -476,15 +478,19 @@ internal class Station(
             if (id in captures || t < (retryAfter[id] ?: 0L)) continue
             val token = ++captureToken
             val slot = Slot(device, token, t); captures[id] = slot
-            val queued = AtomicBoolean()
+            val queued = AtomicInteger()
             try {
                 slot.capture = driver.capture(device,
                     ready = { enqueue { captures[id]?.takeIf { it.token == token }?.ready = true; changed() } },
                     press = { code ->
-                        if (queued.compareAndSet(false, true)) enqueue {
-                            try { if (captures[id]?.token == token) physical(id, code) }
-                            finally { queued.set(false) }
-                        }
+                        // Keep the root-reader callback nonblocking, but don't
+                        // discard legitimate edges merely because another
+                        // callback is already waiting on the core executor.
+                        val received=now()
+                        if(queued.incrementAndGet()<=16)enqueue {
+                            try { if(captures[id]?.token==token)physical(id,code,received) }
+                            finally { queued.decrementAndGet() }
+                        } else {queued.decrementAndGet();inputOverflow.incrementAndGet()}
                     },
                     stopped = { enqueue {
                         if (captures[id]?.token == token) {
@@ -501,7 +507,7 @@ internal class Station(
         if (keepAwake && !lock.isHeld) lock.acquire()
         if (!keepAwake && lock.isHeld) lock.release()
     }
-    private fun physical(id: String, code: InputCode) {
+    private fun physical(id: String, code: InputCode, received:Long) {
         val t = now()
         val l = learning
         if (l != null && l.device == id && t < l.until) {
@@ -519,15 +525,21 @@ internal class Station(
         if (testUntil > t) { lastTest = "${control.label} pressed"; changed(); return }
         if (!enabled()) return
         lastPhysical = t
-        if (!presses.offer(control, t)) { changed(); return }
+        if(t-received>=PressGate.LIVE_TTL){inputOverflow.incrementAndGet();changed();return}
+        if (!presses.offer(control, received, preparing=!ready||!power.isInteractive||keyguard.isKeyguardLocked)) {
+            changed();return
+        }
         accepted++
         lastAction=JSONObject().put("control",control.label).put("state","Waiting").put("message","Preparing or executing activity").put("time",System.currentTimeMillis())
+        // Dispatch immediately from the physical event, not the periodic
+        // health tick. The worker completion also drains pending requests.
+        if(!workerBusy){nextProbe=0;advanceActivity()}
         val sound = mode().sounds[control] ?: "default"
         if (config().feedback && sound != "none") runCatching {
             if (tone == null) tone = ToneGenerator(AudioManager.STREAM_MUSIC, 45)
             tone?.startTone(if (sound == "ack" || (sound == "default" && control == Control.LIKE)) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP, 100)
         }
-        nextProbe = 0; changed()
+        changed()
     }
     private fun health(t: Long) {
         val assigned = config().bindings.values.map { it.device }.toSet()
@@ -558,7 +570,12 @@ internal class Station(
         worker.execute {
             val allowed={ !closed && epoch==token }
             val result=runCatching { check(allowed()) { "Cancelled" };work(allowed) }.getOrElse(failed)
-            enqueue { workerBusy=false;if(token==epoch)complete(result);changed() }
+            enqueue {
+                workerBusy=false
+                if(token==epoch)complete(result)
+                if(pending!=null&&enabled())advanceActivity()
+                changed()
+            }
         }
     }
     private fun job(work: (() -> Boolean) -> MediaResult, complete: (MediaResult) -> Unit) =
@@ -590,10 +607,17 @@ internal class Station(
             }
             return
         }
-        if (workerBusy) return
-        if (presses.expire(t)) {
-            lastAction?.put("state","Expired")?.put("message","Activity did not become ready")
-            failure("Physical action expired before the activity was ready")
+        advanceActivity()
+    }
+    /** Only the core executor calls this. Health ticks handle idle/recovery;
+     * input edges and worker completion drive the latency-critical path. */
+    private fun advanceActivity() {
+        if(closed||!enabled()||workerBusy)return
+        val t=now()
+        if(presses.expire(t)){
+            lastAction=JSONObject().put("state","Expired").put("control","Queued input")
+                .put("message","A queued press became too old to execute").put("time",System.currentTimeMillis())
+            changed()
         }
         if(!power.isInteractive || keyguard.isKeyguardLocked){
             ready=false
@@ -612,21 +636,26 @@ internal class Station(
             }, { if (it.message.startsWith("Sleep failed")) failure(it.message) else status = it.message })
             return
         }
-        if (t < nextProbe) return
+        if (t < nextProbe && !(ready&&pending!=null)) return
         nextProbe = t + if (pending == null) 2000 else 500
         val m = mode(); val activityRuntime=runtime(m)
         val request = if (ready) presses.take(t) else null
         if (request != null) {
             // Consume before dispatch. Never replay an uncertain result.
+            val started=now()
             job({ allowed -> activityRuntime.perform(m, request.control, allowed) }, { result ->
                 ready = result.surface == Surface.READY; status = result.message
                 if(result.notStarted && result.surface!=Surface.BLOCKED && presses.restore(request,now())){
-                    ready=false;nextProbe=0;presses.allowPreparation(now())
+                    ready=false;nextProbe=now()+150
                     lastAction=JSONObject().put("control",request.control.label).put("state","Waiting").put("message","Restoring the activity before executing the original press").put("time",System.currentTimeMillis())
                     return@job
                 }
                 if (result.dispatched) dispatched++
                 lastAction=JSONObject().put("control",request.control.label).put("state",if(result.completed)"Completed" else "Failed").put("message",result.message).put("time",System.currentTimeMillis())
+                    .put("queueMs",started-request.accepted).put("executionMs",now()-started)
+                // Do not insert a settling delay between distinct presses.
+                // The next action checks its own current foreground surface.
+                nextProbe=if(pending!=null)0 else now()+350
                 if (!result.completed) failure(result.message)
                 if (result.surface == Surface.BLOCKED) { pause("Media app needs human attention"); failure("Media app needs human attention") }
             })
@@ -635,7 +664,6 @@ internal class Station(
         val canPrepare=retries<3 && t-lastLaunch>=1500
         val needsStartup=startupPending
         val wasReady=ready
-        if(!wasReady && pending!=null)presses.allowPreparation(t)
         if(!canPrepare && !wasReady)return
         workerJob({ allowed ->
             // A ready activity is only probed. Recovery or initial startup
@@ -665,13 +693,14 @@ internal class Station(
             }
         }
     }
-    fun stats() = "${mode().title} selected. Since Reeler started: $accepted accepted physical button presses; $dispatched action requests sent to apps. These are not confirmed likes or other app outcomes."
+    fun stats() = "${mode().title} selected. Since Reeler started: $accepted accepted physical button presses; $dispatched action requests sent to apps; ${presses.rejected} rejected edges, ${presses.expired} expired queued presses, ${inputOverflow.get()} input backlog drops. These are not confirmed likes or other app outcomes."
     fun json(): JSONObject {
         val m = mode(); val online = inventory.map { it.id }.toSet()
         return JSONObject().put("maintenance", maintenance).put("armed", config().armed)
             .put("activity", m.id).put("title", m.title).put("status", status).put("ready", ready)
             .put("accessibility", MediaAccess.connected != null)
-            .put("pendingControl",pending?.control?.label ?: JSONObject.NULL).put("lastAction",lastAction ?: JSONObject.NULL)
+            .put("pendingControl",pending?.control?.label ?: JSONObject.NULL).put("pendingCount",presses.size).put("lastAction",lastAction ?: JSONObject.NULL)
+            .put("inputRejected",presses.rejected).put("inputExpired",presses.expired).put("inputOverflow",inputOverflow.get())
             .put("canResume",rootOk()&&config().bindings.size==Control.entries.size&&available(m)&&(m.kind!=ActivityKind.EXTERNAL||MediaAccess.connected!=null))
             .put("photoBooth",booth.json())
             .put("available", JSONArray(config().profiles.map {

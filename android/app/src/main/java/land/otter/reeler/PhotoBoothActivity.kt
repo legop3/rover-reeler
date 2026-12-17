@@ -8,6 +8,8 @@ import android.hardware.camera2.*
 import android.media.Image
 import android.media.ImageReader
 import android.media.MediaActionSound
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -45,6 +47,7 @@ class PhotoBoothActivity:Activity() {
     private var camera:CameraDevice?=null
     private var captureSession:CameraCaptureSession?=null
     private var sound:MediaActionSound?=null
+    private var countdownTone:ToneGenerator?=null
 
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
@@ -238,7 +241,14 @@ class PhotoBoothActivity:Activity() {
         busy=true;val gen=generation
         fun count(n:Int){
             if(generation!=gen||!resumed||!runtime.isCurrent(s)){busy=false;return}
-            if(n>0){message.text=n.toString();main.postDelayed({count(n-1)},1000);return}
+            if(n>0){
+                message.text=n.toString()
+                if(s.profile.photo.countdownSound)runCatching {
+                    if(countdownTone==null)countdownTone=ToneGenerator(AudioManager.STREAM_MUSIC,70)
+                    countdownTone?.startTone(if(n==1)ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP,if(n==1)180 else 100)
+                }
+                main.postDelayed({count(n-1)},1000);return
+            }
             val bitmap=latest
             if(bitmap==null){busy=false;message.text="No camera frame";return}
             frozen=true;imageView.setImageBitmap(bitmap);message.text="Saving photo"
@@ -258,6 +268,7 @@ class PhotoBoothActivity:Activity() {
     }
     private fun stopCamera(){
         generation++;busy=false;frozen=false;latest=null
+        countdownTone?.release();countdownTone=null
         if(::imageView.isInitialized)imageView.setImageDrawable(null)
         runCatching{captureSession?.close()};captureSession=null
         runCatching{camera?.close()};camera=null

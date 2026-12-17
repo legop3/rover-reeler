@@ -65,7 +65,8 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
           : <Button disabled={busy || !online} onClick={() => operate('maintenance')}>Enter maintenance</Button>}
       </div>
       {s.station.lastAction&&<p className="text-sm">Last physical action: {s.station.lastAction.control} · {s.station.lastAction.state}: {s.station.lastAction.message}</p>}
-      {s.station.pendingControl&&<Muted>Waiting to execute {s.station.pendingControl}.</Muted>}
+      {s.station.pendingControl&&<Muted>{s.station.pendingCount||1} queued: next {s.station.pendingControl}.</Muted>}
+      {s.station.lastAction?.queueMs!=null&&<Muted>Last action: {s.station.lastAction.queueMs} ms waiting, {s.station.lastAction.executionMs} ms execution.</Muted>}
       <Muted>Maintenance releases controller grabs and stops automatic foreground and display management.</Muted>
       <Muted>{s.station.stats}</Muted>
     </Card>}
@@ -163,7 +164,7 @@ function Controller({ s, operate, busy, online }) {
 }
 const controls = [['startup','Startup navigation'],['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
 const photoEffects=[['NORMAL','Normal'],['MONO','Black and white'],['SEPIA','Sepia'],['FISHEYE','Fisheye'],['PIXEL','Pixelated'],['THERMAL','Thermal'],['CARTOON','Cartoon'],['FRAME','Party frame']];
-const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,sharing:false,provider:'catbox',apiKey:'',expiration:86400});
+const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,countdownSound:true,sharing:false,provider:'catbox',apiKey:'',expiration:86400});
 const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,kind:'EXTERNAL',photo:newPhoto(),readyTarget:'',startup:[],buttons:{},sounds:{}});
 const delayStep = duration => ({kind:'WAIT',duration});
 const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:300});
@@ -393,6 +394,7 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
         <Field label="JPEG quality (%)"><Input type="number" min={50} max={100} value={value.quality} onChange={v=>edit('quality',Number(v))}/></Field>
       </div>
       <Field label="Optional photo branding"><Input maxLength={60} value={value.branding} onChange={v=>edit('branding',v)} placeholder="Station name or event"/></Field>
+      <Check label="Play countdown sounds" checked={value.countdownSound!==false} onChange={v=>edit('countdownSound',v)}/>
       <Check label="Play shutter sound" checked={value.shutter} onChange={v=>edit('shutter',v)}/>
       <p className="font-semibold">Available effects</p>
       <div className="grid grid-cols-2 gap-2">{photoEffects.map(([key,label])=><Check key={key} label={label} checked={value.effects.includes(key)} onChange={v=>{

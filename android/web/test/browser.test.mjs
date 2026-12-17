@@ -113,7 +113,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         if(data.operation==='saveProfile'&&data.profile.kind==='PHOTO_BOOTH'){
           assert.equal(data.profile.id,'photo');assert.equal(data.profile.enabled,true);
           assert.equal(data.profile.packageId,'');assert.deepEqual(data.profile.buttons,{});
-          assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.sharing,true);assert.equal(data.profile.photo.provider,'catbox');assert.equal(data.profile.photo.apiKey,'');
+          assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.countdownSound,false);assert.equal(data.profile.photo.sharing,true);assert.equal(data.profile.photo.provider,'catbox');assert.equal(data.profile.photo.apiKey,'');
           booths++;state.station.available.push({...data.profile,installed:true,available:false,unavailableReason:'Open Photo Booth for setup to grant camera access'});
         } else if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
@@ -224,6 +224,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('Chat: reeler arcade',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Add Photo Booth',exact:true}).click();
     await page.getByLabel('Countdown (seconds)',{exact:true}).fill('4');
+    assert.equal(await page.getByLabel('Play countdown sounds').isChecked(),true);
+    await page.getByLabel('Play countdown sounds').uncheck();
     await page.getByLabel('Upload captured photos and post them in MRR chat').check();
     assert.equal(await page.getByLabel('Hosting provider').inputValue(),'catbox');
     assert.equal(await page.getByLabel('ImgBB API key').count(),0);
