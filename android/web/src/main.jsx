@@ -169,8 +169,11 @@ const commonActions=[
 ];
 function stepName(step) {
   if(step.kind==='WAIT') return 'Wait '+(step.duration/1000)+' s';
-  if(step.kind==='CLICK') return 'Click a learned control';
-  if(step.kind==='TAP') return 'Tap';
+  if(step.kind==='CLICK') {
+    if(step.target?.startsWith('ui:')){try{const t=JSON.parse(step.target.slice(3));return 'Click '+(t.description||t.text||t.id?.split('/').pop()||t.role?.split('.').pop()||'element')+(t.count>1?' ('+(t.occurrence+1)+' of '+t.count+')':'');}catch{}}
+    return 'Click '+(step.target||'learned element');
+  }
+  if(step.kind==='TAP') return 'Tap position';
   if(step.kind==='SWIPE') return Math.abs(step.toY-step.y)>=Math.abs(step.toX-step.x)
     ? (step.toY<step.y?'Swipe up':'Swipe down') : (step.toX<step.x?'Swipe left':'Swipe right');
   return 'Navigation key';
@@ -184,14 +187,17 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
   const [started,setStarted]=useState(!localWebView),[stream,setStream]=useState(0),[videoStatus,setVideoStatus]=useState('Connecting');
   const [visible,setVisible]=useState(!document.hidden);
   const video=useRef(null),pointer=useRef(null),manual=useRef(false),alive=useRef(false);
-  const [text,setText]=useState(''),[key,setKey]=useState(66),[semantic,setSemantic]=useState(false);
+  const [text,setText]=useState(''),[key,setKey]=useState(66),[recordMode,setRecordMode]=useState('element');
+  const [elements,setElements]=useState([]),[chosen,setChosen]=useState(0);
+  useEffect(()=>{setElements([]);setChosen(0);setRecordMode('element');},[teaching,packageId]);
+  useEffect(()=>{setElements([]);setChosen(0);},[stream]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{const update=()=>setVisible(!document.hidden);document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);},[]);
   useEffect(()=>{
     if(!enabled||!started||!visible)return;
-    let live=true,controller,muxer,retry;
+    let live=true,controller,muxer,retry,catchup;
     const cleanup=()=>{
-      controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
+      clearInterval(catchup);controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
       if(live)setStream(0);
     };
     async function connect(){
@@ -211,7 +217,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
           const timer=setTimeout(()=>reject(Error('Media buffer did not open')),5000);
           const abort=()=>{clearTimeout(timer);reject(new DOMException('Cancelled','AbortError'));};
           signal.addEventListener('abort',abort,{once:true});
-          muxer=new JMuxer({node,mode:'video',flushingTime:0,maxDelay:250,fps:30,readFpsFromTrack:true,clearBuffer:true,
+          muxer=new JMuxer({node,mode:'video',live:true,flushingTime:0,maxDelay:150,fps:30,readFpsFromTrack:true,clearBuffer:true,
             onReady:()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);resolve();},
             onUnsupportedCodec:codec=>{decoderError='Unsupported video codec: '+codec;controller.abort();},
             onError:error=>{decoderError='Video decoder: '+(error?.name||'buffer error');controller.abort();}});
@@ -224,6 +230,14 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
         if(!live)return;
         setStream(token);
         setVideoStatus('Waiting for video');
+        // Live display, not VOD: do not preserve an accumulating playout queue.
+        catchup=setInterval(()=>{
+          if(!live||!node.buffered.length||node.seeking)return;
+          const end=node.buffered.end(node.buffered.length-1),lag=end-node.currentTime;
+          if(lag>0.45){node.currentTime=Math.max(node.buffered.start(node.buffered.length-1),end-0.10);node.playbackRate=1;}
+          else node.playbackRate=lag>0.23?1.15:1;
+          if(node.paused)node.play().catch(()=>{});
+        },100);
         const reader=response.body.getReader();
         try{
           while(live){
@@ -271,11 +285,13 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
     pointer.current=null;
     if(p.stream!==stream||p.teaching!==teaching)return;
     const end=point(e),swipe=Math.hypot(end.x-p.x,end.y-p.y)>0.025;
-    if(teaching==='ready'&&swipe){setMessage('Tap a control to identify the ready screen.');return;}
-    operation({operation:teaching==='ready'?'readyTarget':teaching?'teach':'gesture',packageId,stream,
-      x:p.x,y:p.y,toX:swipe?end.x:p.x,toY:swipe?end.y:p.y,swipe,semantic,
-      duration:Math.max(80,Math.min(1200,Math.round(performance.now()-p.time)))},
-      result=>{if(result.step)onTeach?.(result.step);if(result.target)onReady?.(result.target);});
+    const selectElement=teaching==='ready'||(teaching&&recordMode==='element');
+    if(selectElement&&swipe){setMessage('Click an element to select it, or switch to position / swipe recording.');return;}
+    setElements([]);setChosen(0);
+    operation({operation:selectElement?'inspectElements':teaching?'teach':'gesture',packageId,stream,
+      x:p.x,y:p.y,toX:swipe?end.x:p.x,toY:swipe?end.y:p.y,swipe,semantic:false,ready:teaching==='ready',
+      duration:Math.max(50,Math.min(1200,Math.round(performance.now()-p.time)))},
+      result=>{if(result.elements)setElements(result.elements);if(result.step)onTeach?.(result.step);});
   }
   const recording=teaching&&teaching!=='ready';
   return <Card title="Phone screen" meta={!enabled?'Maintenance required':!started?'Stopped':videoStatus}>
@@ -285,12 +301,15 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       {!localWebView&&<Button disabled={!enabled||working} onClick={()=>{setStarted(v=>!v);}}>{started?'Stop preview':'Start preview'}</Button>}
       {!localWebView&&!teaching&&[[4,'Back'],[3,'Home'],[187,'Recent apps']].map(([key,label])=><Button key={key} disabled={!enabled||working} onClick={()=>operation({operation:'desktopKey',key})}>{label}</Button>)}
     </div>
-    {teaching==='ready'?<div className="space-y-2"><Muted>{localWebView?'Open the app and identify a distinctive control on the intended screen.':'Tap a distinctive control on the video to identify the ready screen.'}</Muted>
-      <Button disabled={!enabled||working} onClick={()=>operation({operation:'readyPhysical',packageId},r=>onReady?.(r.target))}>Identify on the physical phone</Button></div>:recording?
+    {teaching==='ready'?<div className="space-y-2"><Muted>{localWebView?'Open the app and identify a distinctive control on the intended screen.':'Click a distinctive element in the video, then confirm it below.'}</Muted>
+      {localWebView&&<Button disabled={!enabled||working} onClick={()=>operation({operation:'readyPhysical',packageId},r=>onReady?.(r.target))}>Identify on the physical phone</Button>}</div>:recording?
       <div className="space-y-2">
-        <p className="font-semibold">Teaching {controls.find(([k])=>k===teaching)?.[1]||'action'}. {localWebView?'Record a touch in the selected app.':'Tap or drag on the live video.'}</p>
-        <Check label="Match a visible control instead of its position when possible" checked={semantic} onChange={setSemantic}/>
-        <Button disabled={!enabled||working||limitReached} onClick={()=>operation({operation:'teachPhysical',packageId,semantic},r=>onTeach?.(r.step))}>Record on the physical phone</Button>
+        <p className="font-semibold">Teaching {controls.find(([k])=>k===teaching)?.[1]||'action'}. {localWebView?'Record a touch in the selected app.':recordMode==='element'?'Click a UI element in the video to inspect it.':'Record a position tap or swipe on the video.'}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button aria-pressed={recordMode==='element'} disabled={working} onClick={()=>{setRecordMode('element');setElements([]);}}>Select UI element</Button>
+          <Button aria-pressed={recordMode==='position'} disabled={working} onClick={()=>{setRecordMode('position');setElements([]);}}>Record position / swipe</Button>
+        </div>
+        {localWebView&&<Button disabled={!enabled||working||limitReached} onClick={()=>operation({operation:'teachPhysical',packageId,semantic:recordMode==='element'},r=>onTeach?.(r.step))}>Record on the physical phone</Button>}
         {working&&<Muted>Complete the demonstration on the phone if prompted. Recording ends automatically.</Muted>}
       </div>:<Muted>{localWebView?'Select a button or startup navigation to begin teaching.':'Click or drag to control the actual phone.'}</Muted>}
     {!localWebView&&!teaching&&<div className="flex items-end gap-2">
@@ -306,10 +325,24 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
     {message&&<p role="status" className="text-sm">{message}</p>}
     {limitReached&&<Muted>Five steps recorded. Remove a step or choose another action.</Muted>}
     {enabled&&started&&<div className="flex justify-center">
+      <div className="relative inline-flex max-w-full">
       <video ref={video} aria-label="Live phone screen" autoPlay muted playsInline
         className="max-w-full max-h-[72vh] w-auto h-auto touch-none select-none cursor-crosshair"
         onPlaying={()=>setVideoStatus('Live video')} onWaiting={()=>setVideoStatus('Buffering video')}
         onPointerDown={down} onPointerUp={up} onPointerCancel={()=>{pointer.current=null;}}/>
+      {elements.length>0&&<svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+        {elements.map((el,i)=><rect key={el.target} x={el.x*1000} y={el.y*1000} width={el.width*1000} height={el.height*1000} fill={i===chosen?"#22c55e33":"none"} stroke={i===chosen?"#22c55e":"#ffffff88"} strokeWidth={i===chosen?4:1} vectorEffect="non-scaling-stroke"/>)}
+      </svg>}
+      </div>
+    </div>}
+    {!!elements.length&&teaching&&<div className="space-y-2" role="group" aria-label="Detected elements">
+      <p className="font-semibold">Detected elements at selected point</p>
+      {elements.map((el,i)=><button type="button" className="button-dark w-full px-3 py-2 text-left" aria-pressed={chosen===i} key={el.target} onClick={()=>setChosen(i)}>
+        <div className="font-semibold">{el.label}</div><div className="text-xs break-all">{[el.role,el.id,el.scope].filter(Boolean).join(" · ")}</div>
+        {el.count>1&&<Muted>Repeated element: occurrence {el.occurrence} of {el.count}. Will stop if the group size changes.</Muted>}
+      </button>)}
+      <Button disabled={working||limitReached} onClick={()=>{const el=elements[chosen];if(teaching==="ready")onReady?.(el.target);else onTeach?.({kind:"CLICK",target:el.target});setElements([]);setMessage("Selected "+el.label);}}>{teaching==="ready"?"Use element for readiness":"Add selected element"}</Button>
+      <Button onClick={()=>setElements([])}>Cancel selection</Button>
     </div>}
     <Muted>{localWebView?'Record on the physical phone to open the selected app, prepare its screen and teach a touch. Reeler returns to this editor afterward.':'Live video is only available in maintenance.'}</Muted>
   </Card>;
@@ -384,7 +417,7 @@ function Activities({s, operate, busy, online}) {
       </Card>
       {profile.packageId&&<>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start"><div id="teach-actions" className="space-y-3"><Card title="Activity actions">
-          <Muted>Choose a button. Add a common action, record a touch, or combine several actions. Test before saving.</Muted>
+          <Muted>Choose a button. Select actual UI elements on the live screen or add gestures and navigation actions. Test before saving.</Muted>
           <div className="flex flex-wrap gap-2">
             <Button disabled={phoneBusy||!!testing} aria-pressed={!teaching} onClick={()=>setTeaching('')}>Navigate normally</Button>
             <Button disabled={phoneBusy||!!testing} aria-pressed={teaching==='startup'} onClick={()=>setTeaching('startup')}>Teach startup</Button>

@@ -1,6 +1,10 @@
 package land.otter.reeler
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import org.json.JSONArray
+import org.json.JSONObject
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -34,8 +38,9 @@ class MediaAccess : AccessibilityService() {
     }
     private val main = Handler(Looper.getMainLooper())
     override fun onServiceConnected() { super.onServiceConnected(); connected = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) { /* Inspect the current tree at selection and execution time. */ }
     override fun onInterrupt() {}
+    override fun onUnbind(intent:android.content.Intent?):Boolean { if(connected===this)connected=null;return super.onUnbind(intent) }
     override fun onDestroy() { if (connected === this) connected = null; super.onDestroy() }
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
@@ -78,15 +83,15 @@ class MediaAccess : AccessibilityService() {
             }
         }
         val bounds = Rect().also { root.getBoundsInScreen(it) }
-        val ready = profile.readyTarget.isBlank() || nodes.any { matches(it,profile.readyTarget) }
+        val ready = profile.readyTarget.isBlank() || resolve(nodes,profile.readyTarget)!=null
         return Page(if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME,nodes,bounds)
     }
     private fun click(n: AccessibilityNodeInfo,profile: ActivityProfile): Boolean {
         var node: AccessibilityNodeInfo?=n
-        repeat(4) {
+        repeat(12) {
             val current=node ?: return false
             if(current.packageName?.toString()!=profile.packageId || current.isPassword) return false
-            if(current.isClickable && current.isEnabled) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if(current.isEnabled && (current.isClickable || current.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK }) && current.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true
             node=current.parent
         }
         return false
@@ -110,33 +115,84 @@ class MediaAccess : AccessibilityService() {
         val args=Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text) }
         allowed() && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
     }
-    /** Derive a unique semantic target from the demonstrated point. If the
-     * app does not expose a suitable control, teach a relative gesture. */
-    private fun targetAt(page: Page,x:Int,y:Int,clickable:Boolean):String? {
-        val matchesAt=page.nodes.filter { n ->
-            if(!n.isVisibleToUser || n.isEditable || n.isPassword) false
-            else if(clickable && !n.isClickable) false
-            else Rect().also { n.getBoundsInScreen(it) }.contains(x,y)
-        }.sortedBy { n ->
-            val b=Rect().also { n.getBoundsInScreen(it) }
-            b.width().toLong()*b.height()
+    private fun safe(value:CharSequence?) = value?.toString()?.trim()?.takeIf { it.length<=180 && it.none(Char::isISOControl) }.orEmpty()
+    private fun identity(node:AccessibilityNodeInfo):ElementIdentity {
+        val scope=ArrayList<String>()
+        var parent=node.parent
+        repeat(5) {
+            val p=parent ?: return@repeat
+            if(p.isPassword || p.isEditable) { parent=null;return@repeat }
+            listOf("id" to safe(p.viewIdResourceName),"description" to safe(p.contentDescription),"text" to safe(p.text))
+                .filter { (_,v)->v.isNotEmpty() && v.length<=165 }.forEach { (k,v)->scope.add("$k:$v") }
+            parent=p.parent
         }
-        for(n in matchesAt) {
-            val id=listOfNotNull(n.viewIdResourceName?.let { "id:$it" })
-            val text=labels(n).filter { it.length<=100 }
-            // Prefer the demonstrated visible label for a click, so a changed
-            // state such as Like -> Unlike is not accidentally toggled.
-            val candidates=if(clickable) text+id else id+text
-            for(t in candidates) {
-                if(t.length in 1..180 && t.none { it.isISOControl() } && page.nodes.count { matches(it,t) }==1) return t
-            }
+        return ElementIdentity(safe(node.viewIdResourceName),safe(node.text),safe(node.contentDescription),safe(node.className),scope)
+    }
+    private fun usable(n:AccessibilityNodeInfo)=n.isVisibleToUser && !n.isPassword && !n.isEditable && n.isEnabled
+    private fun clickable(n:AccessibilityNodeInfo,profile:ActivityProfile):Boolean {
+        var node:AccessibilityNodeInfo?=n
+        repeat(12) {
+            val current=node ?: return false
+            if(current.packageName?.toString()!=profile.packageId || !usable(current))return false
+            if(current.isClickable || current.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK })return true
+            node=current.parent
         }
-        return null
+        return false
+    }
+    private fun resolve(nodes:List<AccessibilityNodeInfo>,target:String):AccessibilityNodeInfo? {
+        val selector=ElementSelector.decode(target)
+        if(selector==null)return nodes.filter { matches(it,target) }.singleOrNull()
+        val visible=nodes.filter(::usable)
+        return selector.resolve(visible.map(::identity))?.let { visible[it] }
+    }
+    private data class Choice(val node:AccessibilityNodeInfo,val selector:ElementSelector,val bounds:Rect)
+    private fun choices(page:Page,profile:ActivityProfile,x:Int,y:Int,requireClick:Boolean):List<Choice> {
+        val nodes=page.nodes.filter(::usable)
+        val identities=nodes.map(::identity)
+        return nodes.indices.mapNotNull { index->
+            val n=nodes[index]
+            val bounds=Rect().also { n.getBoundsInScreen(it) }
+            if(!bounds.contains(x,y) || (requireClick && !clickable(n,profile)))return@mapNotNull null
+            val selector=ElementSelector.choose(identities,index) ?: return@mapNotNull null
+            Choice(n,selector,bounds)
+        }.sortedBy { it.bounds.width().toLong()*it.bounds.height() }.distinctBy { it.selector }.take(10)
+    }
+    /** The remote picker shows the actual accessible elements under the
+     * pointer, including labels inside clickable parents. Selecting never taps. */
+    fun inspectElements(profile:ActivityProfile,g:ScreenGesture,width:Int,height:Int,ready:Boolean):JSONArray = onMain {
+        val page=inspect(profile)
+        check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup first" }
+        JSONArray(choices(page,profile,g.x,g.y,!ready).map { c->
+            val b=c.bounds
+            JSONObject().put("target",c.selector.encode()).put("label",c.selector.label())
+                .put("description",c.selector.description).put("text",c.selector.text).put("id",c.selector.id)
+                .put("role",c.selector.role.substringAfterLast('.'))
+                .put("scope",c.selector.scope).put("occurrence",c.selector.occurrence+1).put("count",c.selector.count)
+                .put("x",b.left.toDouble()/width).put("y",b.top.toDouble()/height)
+                .put("width",b.width().toDouble()/width).put("height",b.height().toDouble()/height)
+        })
     }
     fun teachReady(profile:ActivityProfile,g:ScreenGesture):String = onMain {
         val page=inspect(profile)
         check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup first" }
-        targetAt(page,g.x,g.y,false) ?: error("This part of the screen has no unique UI control. Choose another, or use app-only readiness.")
+        choices(page,profile,g.x,g.y,false).firstOrNull()?.selector?.encode()
+            ?: error("No identifiable UI element here. Choose another control.")
+    }
+    /** Android's direct gesture API avoids starting an input subprocess for
+     * every touch. All caller paths share the same bounded completion check. */
+    fun dispatchTouch(g:ScreenGesture,allowed:()->Boolean):Boolean {
+        val result=CompletableFuture<Boolean>()
+        val accepted=onMain {
+            if(!allowed() || connected!==this)return@onMain false
+            val path=Path().apply { moveTo(g.x.toFloat(),g.y.toFloat());if(g.swipe)lineTo(g.toX.toFloat(),g.toY.toFloat()) }
+            val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,
+                if(g.swipe)g.duration.toLong() else 45L)).build()
+            dispatchGesture(gesture,object:GestureResultCallback() {
+                override fun onCompleted(gestureDescription:GestureDescription) { result.complete(true) }
+                override fun onCancelled(gestureDescription:GestureDescription) { result.complete(false) }
+            },main)
+        }
+        return accepted && result.get(g.duration.toLong()+1500,TimeUnit.MILLISECONDS) && allowed()
     }
     /** Let the user prepare the target screen before testing a draft. */
     fun confirmOnPhone(profile:ActivityProfile,allowed:()->Boolean,label:String) {
@@ -253,7 +309,11 @@ class MediaAccess : AccessibilityService() {
         check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup before recording" }
         val b=page.bounds
         check(b.width()>50 && b.height()>50 && b.contains(g.x,g.y) && b.contains(g.toX,g.toY)) { "Demonstrate the gesture inside the selected app" }
-        if(semantic && !g.swipe) targetAt(page,g.x,g.y,true)?.let { return@onMain ActionStep(StepKind.CLICK,it) }
+        if(semantic && !g.swipe) {
+            val target=choices(page,profile,g.x,g.y,true).firstOrNull()?.selector?.encode()
+                ?: error("No selectable UI element here. Choose an element or explicitly record a position tap.")
+            return@onMain ActionStep(StepKind.CLICK,target)
+        }
         fun x(v:Int)=((v-b.left)*100f/b.width()).roundToInt().coerceIn(1,99)
         fun y(v:Int)=((v-b.top)*100f/b.height()).roundToInt().coerceIn(1,99)
         ActionStep(if(g.swipe) StepKind.SWIPE else StepKind.TAP,x=x(g.x),y=y(g.y),
@@ -272,8 +332,8 @@ class MediaAccess : AccessibilityService() {
             if(!allowed()) return@onMain false
             val page=inspect(profile)
             if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain false
-            val nodes=page.nodes.filter { matches(it,s.target) }
-            nodes.size==1 && allowed() && click(nodes.single(),profile)
+            val node=resolve(page.nodes,s.target) ?: return@onMain false
+            allowed() && click(node,profile)
         }
         // Use exactly the same privileged touch path as remote maintenance.
         val points=onMain {
@@ -287,10 +347,7 @@ class MediaAccess : AccessibilityService() {
             intArrayOf(x(s.x),y(s.y),x(s.toX),y(s.toY))
         } ?: return false
         if(!allowed())return false
-        val r=if(s.kind==StepKind.SWIPE) root.swipe(points[0],points[1],points[2],points[3],s.duration)
-            else root.tap(points[0],points[1])
-        check(r.ok) { r.message }
-        return allowed()
+        return dispatchTouch(ScreenGesture(points[0],points[1],points[2],points[3],s.duration,s.kind==StepKind.SWIPE),allowed)
     }
     fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean): MediaResult {
         var dispatched=false
@@ -301,7 +358,7 @@ class MediaAccess : AccessibilityService() {
                 return MediaResult(state.surface,"Action stopped: ${state.message}. Check configured target or gesture.",dispatched)
             }
             if(s.kind!=StepKind.WAIT) dispatched=true
-            if(s.kind==StepKind.CLICK || s.kind==StepKind.KEY) Thread.sleep(180)
+            if(s!=steps.last() && (s.kind==StepKind.CLICK || s.kind==StepKind.KEY)) Thread.sleep(120)
         }
         val state=probe(profile)
         return MediaResult(state.surface,if(steps.isEmpty()) "No action assigned" else "Configured action completed",dispatched,completed=true)

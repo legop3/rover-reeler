@@ -10,8 +10,8 @@ enum class StepKind { CLICK, TAP, SWIPE, KEY, WAIT }
 data class ActionStep(val kind: StepKind, val target: String = "", val x: Int = 50, val y: Int = 75,
                       val toX: Int = 50, val toY: Int = 25, val duration: Int = 200, val key: Int = 66) {
     init {
-        require(target.length <= 180 && target.none { it.isISOControl() }) { "Invalid UI target" }
-        require(kind != StepKind.CLICK || target.isNotBlank()) { "Enter an exact UI label or resource ID" }
+        validateTarget(target)
+        require(kind != StepKind.CLICK || target.isNotBlank()) { "Select a UI element" }
         require(listOf(x,y,toX,toY).all { it in 1..99 }) { "Coordinates must be 1 to 99 percent" }
         require(duration in 50..3000) { "Duration must be 50 to 3000 milliseconds" }
         require(key in navigationKeys) { "Unsupported navigation key" }
@@ -42,7 +42,7 @@ data class ActivityProfile(
         require(id.matches(Regex("[a-z0-9][a-z0-9_-]{0,23}")) && id !in reservedActivityCommands) { "Use a unique recreational command (1 to 24 letters, digits, underscores or hyphens)" }
         require(title.length in 1..60 && title.none { it.isISOControl() }) { "Enter an activity name" }
         require(packageId.length <= 200 && (packageId.isEmpty() || packageId.matches(Regex("[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+")))) { "Invalid app package" }
-        require(readyTarget.length <= 180 && readyTarget.none { it.isISOControl() }) { "Invalid ready-screen target" }
+        validateTarget(readyTarget)
         require(startup.size <= 5) { "Too many startup steps" }
         require(buttons.values.all { it.size <= 5 }) { "Too many button steps" }
         require(sounds.values.all { it in setOf("default","none","beep","ack") }) { "Unknown sound" }

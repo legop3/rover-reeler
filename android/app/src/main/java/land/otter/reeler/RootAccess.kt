@@ -28,20 +28,27 @@ class RootAccess(private val context: Context) : AutoCloseable {
     // Never let a slow HTTP client block the broker reader. On overflow
     // terminate the whole stream instead of dropping arbitrary H.264 bytes.
     class VideoStream(val token:Int,val width:Int,val height:Int,private val stop:()->Unit):InputStream() {
-        private val queue=ArrayBlockingQueue<ByteArray>(256)
+        private data class Packet(val bytes:ByteArray,val at:Long=android.os.SystemClock.elapsedRealtime())
+        private val queue=ArrayBlockingQueue<Packet>(64)
         private val ended=AtomicBoolean(false)
         private var current=ByteArray(0)
         private var offset=0
         val active get()=!ended.get()
-        fun offer(bytes:ByteArray) { if(active && !queue.offer(bytes)) close() }
-        fun finish() { if(ended.compareAndSet(false,true)) { queue.clear(); queue.offer(ByteArray(0)) } }
+        fun offer(bytes:ByteArray) {
+            if(!active)return
+            val now=android.os.SystemClock.elapsedRealtime()
+            if((queue.peek()?.let { now-it.at>500 }==true) || !queue.offer(Packet(bytes,now)))close()
+        }
+        fun finish() { if(ended.compareAndSet(false,true)) { queue.clear(); queue.offer(Packet(ByteArray(0))) } }
         override fun close() { if(active) { finish(); stop() } }
         override fun read():Int { val b=ByteArray(1); return if(read(b,0,1)<0) -1 else b[0].toInt() and 255 }
         override fun read(b:ByteArray,off:Int,len:Int):Int {
             if(len==0)return 0
             if(!active)return -1
             if(offset>=current.size) {
-                current=queue.poll(30,TimeUnit.SECONDS) ?: run { close(); return -1 }
+                val packet=queue.poll(30,TimeUnit.SECONDS) ?: run { close(); return -1 }
+                if(android.os.SystemClock.elapsedRealtime()-packet.at>500){close();return -1}
+                current=packet.bytes
                 offset=0
                 if(current.isEmpty() || !active)return -1
             }

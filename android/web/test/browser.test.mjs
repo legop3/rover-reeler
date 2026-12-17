@@ -53,9 +53,14 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         let value;
         if(data.operation==='openApp'){
           assert.equal(data.packageId,'org.example.arcade'); launches++; value={message:'App opened'};
+        } else if(data.operation==='inspectElements'){
+          assert.equal(data.packageId,'org.example.arcade');assert.ok(data.stream>0 && data.stream<=captures);
+          const target='ui:'+JSON.stringify({id:'org.example.arcade:id/play',description:'Play',role:'android.widget.Button'});
+          value={message:'Choose the element to record',elements:[{target,label:'Play',id:'org.example.arcade:id/play',role:'Button',description:'Play',x:0.3,y:0.3,width:0.4,height:0.4,count:1}]};
         } else if(data.operation==='testAction'){
           assert.equal(data.packageId,'org.example.arcade');
-          assert.deepEqual(data.steps.map(s=>s.kind),['TAP','SWIPE']);
+          assert.deepEqual(data.steps.map(s=>s.kind),['CLICK','SWIPE','TAP']);
+          assert.equal(JSON.parse(data.steps[0].target.slice(3)).description,'Play');
           value={message:'Test action completed'};
         } else if(data.operation==='teach'){
           assert.equal(data.packageId,'org.example.arcade');
@@ -83,7 +88,9 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         }
         if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
-          assert.equal(data.profile.buttons.NEXT[0].kind,'TAP');
+          assert.equal(data.profile.buttons.NEXT[0].kind,'CLICK');
+          assert.equal(JSON.parse(data.profile.buttons.NEXT[0].target.slice(3)).description,'Play');
+          assert.equal(data.profile.buttons.NEXT[2].kind,'TAP');
           assert.equal(data.profile.buttons.NEXT[1].kind,'SWIPE');
           assert.equal(data.profile.buttons.NEXT[1].toY,20);
           assert.equal(data.profile.enabled,true);
@@ -145,10 +152,16 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     },startTime);
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
     await preview.click();
-    await page.getByText('1. Tap',{exact:true}).waitFor();
-    assert.equal(taught,1);
+    await page.getByRole('group',{name:'Detected elements'}).getByText('Play',{exact:true}).waitFor();
+    assert.equal(taught,0,'Element selection must not send a coordinate tap');
+    await page.getByRole('button',{name:'Add selected element'}).click();
+    await page.getByText('1. Click Play',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Add swipe up',exact:true}).click();
     await page.getByText('2. Swipe up',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Record position / swipe'}).click();
+    await preview.click();
+    await page.getByText('3. Tap position',{exact:true}).waitFor();
+    assert.equal(taught,1);
     await page.getByRole('button',{name:'Test front left',exact:true}).click();
     await page.getByText('Test action completed',{exact:true}).first().waitFor();
     await page.getByLabel('Enable for rover use and MRR chat').check();

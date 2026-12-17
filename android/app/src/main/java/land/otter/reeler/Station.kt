@@ -157,12 +157,12 @@ class Station(
         val operation=j.getString("operation")
         val localTeach=operation in setOf("teachPhysical","readyPhysical","testAction") && j.optBoolean("localEditor",false)
         val packageId=j.optString("packageId","")
-        val selected=if(packageId.isNotBlank()) {
-            refreshApps()
+        val selected=if(packageId.isNotBlank() && operation !in setOf("gesture","desktopKey","wake","text")) {
+            if(now()>=nextAppScan || applications.none { it.packageId==packageId })refreshApps()
             val app=applications.firstOrNull { it.packageId==packageId } ?: error("Select an installed app")
             ActivityProfile("teaching",app.label.take(60).ifBlank { app.packageId.take(60) },app.packageId)
         } else null
-        val gesture=if(operation in setOf("gesture","teach","readyTarget")) {
+        val gesture=if(operation in setOf("gesture","teach","readyTarget","inspectElements")) {
             val stream=video
             check(stream!=null && stream.active && j.optInt("stream",-1)==stream.token) { "Phone video disconnected. Wait for the preview to reconnect." }
             val size=screenSize()
@@ -230,9 +230,21 @@ class Station(
                     }
                     "gesture" -> {
                         val g=gesture ?: error("Missing gesture")
-                        val r=if(g.swipe) root.swipe(g.x,g.y,g.toX,g.toY,g.duration) else root.tap(g.x,g.y)
-                        check(r.ok){r.message}
+                        val service=MediaAccess.connected
+                        if(service!=null)check(service.dispatchTouch(g,allowed)) { "Android did not complete the gesture" }
+                        else {
+                            val r=if(g.swipe) root.swipe(g.x,g.y,g.toX,g.toY,g.duration) else root.tap(g.x,g.y)
+                            check(r.ok){r.message}
+                        }
                         JSONObject().put("message",if(g.swipe) "Swipe sent" else "Tap sent")
+                    }
+                    "inspectElements" -> {
+                        val service=MediaAccess.connected ?: error("Enable Rover Reeler in Android Accessibility settings to select elements")
+                        val app=selected ?: error("Choose an app")
+                        val g=gesture ?: error("Missing point")
+                        val size=screenSize()
+                        val elements=service.inspectElements(app,g,size.x,size.y,j.optBoolean("ready",false))
+                        JSONObject().put("elements",elements).put("message",if(elements.length()==0) "No accessible element here. Try another control or choose a position tap." else "Choose the element to record")
                     }
                     "readyTarget","readyPhysical" -> {
                         val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
@@ -258,7 +270,7 @@ class Station(
                         val app=selected ?: error("Choose an app")
                         val demonstrated=if(operation=="teachPhysical") service.capturePhysicalGesture(app,allowed,localTeach)
                             else gesture ?: error("Missing gesture")
-                        val step=service.teachGesture(app,demonstrated,j.optBoolean("semantic",false))
+                        val step=service.teachGesture(app,demonstrated,j.optBoolean("semantic",true))
                         val run=service.runSequence(app,listOf(step),root,allowed)
                         check(run.completed && run.dispatched) { run.message }
                         JSONObject().put("step",step.json()).put("message","Action demonstrated")

@@ -61,6 +61,26 @@ class CoreTest {
         val invalid=JSONObject().put("x",1.1).put("y",0.2).put("toX",0.2).put("toY",0.3)
         try { ScreenGesture.parse(invalid,1080,2400);fail("Out of screen gesture accepted") } catch(_:IllegalArgumentException){}
     }
+    @Test fun semanticSelectorsMatchByIdentityRatherThanPosition() {
+        val like=ElementIdentity("app:id/action","","Like","Button",listOf("id:video"))
+        val share=like.copy(description="Share")
+        val selector=ElementSelector.choose(listOf(like,share),0)!!
+        assertEquals(1,selector.resolve(listOf(share,like)))
+        assertNull(selector.resolve(listOf(share,like.copy(description="Unlike"))))
+        assertEquals(selector,ElementSelector.decode(selector.encode()))
+        val step=ActionStep(StepKind.CLICK,selector.encode())
+        assertEquals(step,ActionStep.parse(step.json()))
+    }
+    @Test fun semanticSelectorsDistinguishRepeatedControlsByScopeOrOccurrence() {
+        val a=ElementIdentity("app:id/button","Open","","Button",listOf("id:first"))
+        val b=a.copy(context=listOf("id:second"))
+        val scoped=ElementSelector.choose(listOf(a,b),1)!!
+        assertEquals(0,scoped.resolve(listOf(b,a)))
+        val duplicate=ElementSelector.choose(listOf(a,a),1)!!
+        assertEquals(1,duplicate.resolve(listOf(a,a)))
+        assertNull(duplicate.resolve(listOf(a)))
+        assertNull(duplicate.resolve(listOf(a,a,a)))
+    }
     @Test fun rejectsInvalidConfig() {
         for (bad in listOf(
             JSONObject().put("server", "file:///tmp/test"),

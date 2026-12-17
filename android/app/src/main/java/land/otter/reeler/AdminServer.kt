@@ -29,7 +29,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                     return json(Response.Status.FORBIDDEN, error("Cross-origin request rejected"))
                 }
                 val length = session.headers["content-length"]?.toIntOrNull()
-                if (length == null || length !in 2..16384 || session.headers["transfer-encoding"] != null ||
+                if (length == null || length !in 2..65536 || session.headers["transfer-encoding"] != null ||
                     session.headers["content-type"]?.substringBefore(";") != "application/json") {
                     return json(Response.Status.BAD_REQUEST, error("Expected a small JSON request"))
                 }
