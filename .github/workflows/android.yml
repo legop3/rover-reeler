@@ -130,23 +130,40 @@ jobs:
         with:
           name: rover-reeler-unsigned-apk
           path: unsigned
+      - name: Read APK version from manifest
+        id: apk
+        run: |
+          set -euo pipefail
+          badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging unsigned/app-release-unsigned.apk)"
+          package="$(printf '%s\n' "$badging" | sed -n '/^package: /p')"
+          version="$(printf '%s\n' "$package" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          code="$(printf '%s\n' "$package" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$ ]]
+          [[ "$version" == *"-dev.$GITHUB_RUN_NUMBER" ]]
+          [[ "$code" == "$((GITHUB_RUN_NUMBER + 1000))" ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "filename=rover-reeler-$version.apk" >> "$GITHUB_OUTPUT"
       - name: Sign and verify APK using fixed public development identity
-        run: bash android/scripts/sign-apk.sh unsigned/app-release-unsigned.apk dist/rover-reeler.apk
+        env:
+          APK_FILENAME: ${{ steps.apk.outputs.filename }}
+        run: bash android/scripts/sign-apk.sh unsigned/app-release-unsigned.apk "dist/$APK_FILENAME"
       - name: Publish signed Android development APK
         env:
           GH_TOKEN: ${{ github.token }}
+          APK_FILENAME: ${{ steps.apk.outputs.filename }}
+          APK_VERSION: ${{ steps.apk.outputs.version }}
         run: |
           set -euo pipefail
           tag="android-${GITHUB_SHA}"
-          test -s dist/rover-reeler.apk
-          (cd dist && sha256sum rover-reeler.apk > SHA256SUMS)
+          test -s "dist/$APK_FILENAME"
+          (cd dist && sha256sum "$APK_FILENAME" > SHA256SUMS && sha256sum -c SHA256SUMS)
           if gh release view "$tag" --json assets,isDraft > /tmp/release.json 2>/dev/null; then
-            jq -e '.isDraft == false and ([.assets[].name] | sort == ["SHA256SUMS","SIGNER-SHA256","rover-reeler.apk"])' /tmp/release.json
+            jq -e --arg apk "$APK_FILENAME" '.isDraft == false and ([.assets[].name] | sort == (["SHA256SUMS","SIGNER-SHA256",$apk] | sort))' /tmp/release.json
             echo "Android release already exists with the expected assets; leaving it unchanged."
             exit 0
           fi
-          gh release create "$tag" dist/rover-reeler.apk dist/SHA256SUMS dist/SIGNER-SHA256 \
+          gh release create "$tag" "dist/$APK_FILENAME" dist/SHA256SUMS dist/SIGNER-SHA256 \
             --target "$GITHUB_SHA" \
-            --title "Android development build (${GITHUB_SHA:0:12})" \
+            --title "Rover Reeler $APK_VERSION (${GITHUB_SHA:0:12})" \
             --notes "Development APK for testing Rover Reeler, signed with a fixed public Android apksig test fixture. Install only trusted repository releases. Upgrades from this signing identity retain configuration; older debug-signed builds require a one-time migration. See android/README.md for installation and implementation status." \
             --latest
