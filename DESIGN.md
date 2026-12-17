@@ -190,3 +190,7 @@ Check only official versioned Android releases. Validate HTTPS origin/redirects,
 ## Unified display lifecycle
 
 Wake, activity preparation, live input, display sleep and remote interaction share one monotonic lifecycle. A wake press is never an action; activity recovery never persists a maintenance state. Keep the controller transport alive while armed, independently of activity readiness. Remote operations and camera capture renew or hold the idle deadline. Retry transient readiness failures with backoff, but never replay an uncertain action. Photo URL publication waits for a durable settling deadline and a successful read-only public-image check before committing the existing chat delivery transition.
+
+## Rooted BLE scan policy
+
+A dedicated rooted appliance requires low-latency reception independent of display state. Android can downgrade the requested scan mode and schedule a forced timeout when registering a scanner. Reuse the root provisioning worker and fixed broker operations to configure and read back AOSP scan parameters; do not alter firmware edge lifetimes or queue stale actions to compensate. Re-register only after successful initial policy setup or repaired settings. A settings readback is not proof of effective vendor radio behavior; measured advertisement delivery and device testing remain necessary. Legacy Android may not expose a configurable timeout.

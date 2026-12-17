@@ -46,7 +46,8 @@ internal class NativeBleController(
     private val displayChanged:()->Unit={}
 ):AutoCloseable {
     private data class Seen(val sequence:BleSequence=BleSequence(),var last:Long=0,var rssi:Int=0,
-        var build:Int?=null,var uptime:Int?=null,var presses:Long=0,var lastSeq:Int?=null)
+        var build:Int?=null,var uptime:Int?=null,var presses:Long=0,var lastSeq:Int?=null,
+        var gapMs:Long?=null,var deliveryMs:Long?=null)
     private val seen=LinkedHashMap<String,Seen>()
     private val uuid=ParcelUuid.fromString(BleProtocol.UUID)
     private val pendingCallbacks=AtomicInteger()
@@ -111,12 +112,19 @@ internal class NativeBleController(
         JSONObject().put("rssi",s.rssi).put("lastSeenMs",(now()-s.last).coerceAtLeast(0))
             .put("firmware",s.build?.let { "1.0.0-dev.$it" } ?: JSONObject.NULL)
             .put("uptimeMinutes",s.uptime ?: JSONObject.NULL).put("boot",s.sequence.boot)
-            .put("receivedPresses",s.presses)
+            .put("receivedPresses",s.presses).put("reportGapMs",s.gapMs ?: JSONObject.NULL)
+            .put("deliveryMs",s.deliveryMs ?: JSONObject.NULL)
     }
     fun json()=JSONObject().put("scan",scanStatus).put("advertising",txStatus)
         .put("error",lastError ?: JSONObject.NULL).put("permissions",NativeBlePermissions.missing(context).isEmpty())
         .put("received",received).put("duplicates",repeats).put("stale",stale).put("acknowledged",ackCount)
         .put("scanRestarts",scanRestarts).put("lastTargetReportMs",if(lastTargetReport==0L)JSONObject.NULL else (now()-lastTargetReport).coerceAtLeast(0))
+    /** Policy changes need a fresh scan registration, not a radio restart.
+     * Allow the Bluetooth service to consume the updated configuration. */
+    fun policyChanged(){
+        if(closed)return
+        stopScan();nextScan=now()+1000;scanStatus="Applying continuous scan settings";changed()
+    }
     private fun stopScan(){
         val callback=scanCallback;scanCallback=null
         if(callback!=null)runCatching { scanner?.stopScan(callback) }
@@ -226,6 +234,8 @@ internal class NativeBleController(
         if(!result.current)return
         val newBoot=oldBoot!=p.boot
         val returned=current-s.last>=BleProtocol.ONLINE_MS
+        if(s.last>0&&t>s.last)s.gapMs=t-s.last
+        s.deliveryMs=(current-t).coerceAtLeast(0)
         s.last=maxOf(s.last,t);s.rssi=rssi
         if(newBoot){s.build=null;s.uptime=null;s.lastSeq=null}
         if(p.kind==BleProtocol.BUILD)s.build=p.seq

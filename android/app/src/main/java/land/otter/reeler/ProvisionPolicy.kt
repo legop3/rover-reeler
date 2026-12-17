@@ -15,6 +15,7 @@ internal enum class ProvisionStep(val command:String,val label:String,val permis
     NOTIFICATIONS("permission notifications","Notifications","android.permission.POST_NOTIFICATIONS"),
     LOCATION("locationenable","Location services"),
     BLUETOOTH("bluetoothenable","Bluetooth radio"),
+    BLE_SCAN_POLICY("blescanpolicy","Continuous BLE scan settings"),
     BATTERY("batteryexempt","Battery optimization exemption")
 }
 
@@ -31,10 +32,25 @@ internal object ProvisionPolicy {
         if(ble){
             addAll(blePermissions(sdk))
             if(sdk<31)add(ProvisionStep.LOCATION)
+            // DeviceConfig-based timeout control is not available on legacy Android.
+            if(sdk>=31)add(ProvisionStep.BLE_SCAN_POLICY)
             add(ProvisionStep.BLUETOOTH)
         }
         if(sdk>=33)add(ProvisionStep.NOTIFICATIONS)
         add(ProvisionStep.BATTERY)
     }
     fun missing(required:List<ProvisionStep>,satisfied:(ProvisionStep)->Boolean)=required.filterNot(satisfied)
+}
+
+/** Readback is evidence of persisted settings, not of actual radio duty cycle.
+ * Refresh periodically without rewriting matching values. */
+internal class BlePolicyVerification {
+    @Volatile private var nextCheck=0L
+    @Volatile var verified=false
+        private set
+    fun due(now:Long)=now>=nextCheck
+    fun record(now:Long,ok:Boolean){
+        verified=ok
+        nextCheck=now+if(ok)300000L else 30000L
+    }
 }

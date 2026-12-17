@@ -70,6 +70,7 @@ jobs:
           assert request('17 installupdate /tmp/anything.apk') == 'R 17 2'
           assert request('18 installupdate 0 /tmp/anything.apk') == 'R 18 2'
           assert request('19 installupdate -1') == 'R 19 2'
+          assert request('20 blescanpolicy arbitrary') == 'R 20 2'
           assert request('8 list').startswith(('D 8 ', 'R 8 ')) 
           p.stdin.close()
           assert p.wait(timeout=5) == 0

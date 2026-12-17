@@ -34,6 +34,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     private var provisionBusy=false
     private var provisionErrors=emptyMap<ProvisionStep,String>()
     private var nextProvision=0L
+    private var blePolicyReady=false
     private var battery = BatteryReading(null, false, false, null)
     private var devices = JSONArray()
     private val mrr = MrrClient(executor, ::publish, ::log, ::reportProblems, ::answer)
@@ -203,13 +204,19 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         if(!force&&now<nextProvision)return
         val overlay=config.overlay
         val missing=provisioning.missing(overlay)
-        if(missing.isEmpty()){provisionErrors=emptyMap();nextProvision=now+30000;return}
+        if(missing.isEmpty()&&!provisioning.repairDue(now)){provisionErrors=emptyMap();nextProvision=now+30000;return}
         provisionBusy=true
         publish()
         rootWorker.execute {
             val results=runCatching { provisioning.repair(overlay) }
             enqueue {
                 provisionBusy=false
+                results.getOrNull()?.get(ProvisionStep.BLE_SCAN_POLICY)?.let { result ->
+                    // Old timeout messages were scheduled when the scan registered.
+                    // Re-register once after first successful setup or policy repair.
+                    if(result.ok&&(!blePolicyReady||result.message=="Configured"))station.blePolicyChanged()
+                    blePolicyReady=result.ok
+                }
                 val errors=results.getOrNull().orEmpty().filterValues { !it.ok }.mapValues { it.value.message }
                 for((step,detail) in errors)if(provisionErrors[step]!=detail)log("${step.label}: $detail")
                 results.exceptionOrNull()?.let { log("Android setup failed: "+it.message) }

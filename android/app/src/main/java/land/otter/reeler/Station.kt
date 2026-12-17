@@ -601,10 +601,10 @@ internal class Station(
             val name = config().bindings.values.first { it.device == id }.name
             if (id !in online) {
                 val since = missingSince.getOrPut(id) { t }
-                if (t - since >= 6000 && missingReported.add(id)) event("Controller disconnected: $name", true)
+                if (t - since >= 6000 && missingReported.add(id)) event("Controller disconnected: $name", !BleProtocol.isNative(id))
             } else {
                 missingSince.remove(id)
-                if (missingReported.remove(id)) event("Controller connected: $name", true)
+                if (missingReported.remove(id)) event("Controller connected: $name", !BleProtocol.isNative(id))
             }
         }
     }
@@ -631,6 +631,7 @@ internal class Station(
     }
     private fun job(work: (() -> Boolean) -> MediaResult, complete: (MediaResult) -> Unit) =
         workerJob(work,{ MediaResult(Surface.UNKNOWN,it.message ?: "Activity operation failed") },complete)
+    fun blePolicyChanged(){ if(!closed)ble.policyChanged() }
     fun tick() {
         if (closed || !initialized || updateSuspended) return
         val t = now(); observeDisplay(t); ble.tick(t); scan(t)

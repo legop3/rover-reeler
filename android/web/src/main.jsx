@@ -197,6 +197,7 @@ function Controller({ s, operate, busy, online }) {
       <p className="text-sm">{selectedDevice.name}</p>
       <Muted>Firmware: {selectedDevice.diagnostics?.firmware||'Waiting for information'} · Signal: {selectedDevice.diagnostics?.rssi??'Unknown'} dBm</Muted>
       <Muted>Uptime: {selectedDevice.diagnostics?.uptimeMinutes==null?'Unknown':selectedDevice.diagnostics.uptimeMinutes+' min'} · Presses received: {selectedDevice.diagnostics?.receivedPresses??0}</Muted>
+      {selectedDevice.diagnostics?.reportGapMs!=null&&<Muted>Latest report interval: {selectedDevice.diagnostics.reportGapMs} ms · Delivery delay: {selectedDevice.diagnostics.deliveryMs} ms</Muted>}
       <Muted>Learn the three physical buttons to register this controller. No Bluetooth connection is required. The phone LED follows appliance state once registered.</Muted>
       <a className="text-sm underline" href="https://github.com/legop3/rover-reeler/releases" target="_blank" rel="noreferrer">Controller firmware releases</a>
     </Card>}

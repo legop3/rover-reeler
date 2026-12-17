@@ -412,6 +412,27 @@ static void command(char *line) {
         }
     } else if (!strcmp(op,"bluetoothenable") && fields==2) {
         char *args[]={"/system/bin/svc","bluetooth","enable",NULL};result=run(req,args);
+    } else if (!strcmp(op,"blescanpolicy") && fields==2) {
+        // Dedicated appliance policy, no caller-controlled shell arguments.
+        // Match AOSP's 100 ms / 100 ms low-latency mode even when Android
+        // selects a lower power mode. AOSP's configurable timeout is a long.
+        // Read back settings; this cannot prove vendor firmware uses them.
+        char *args[]={"/system/bin/sh","-c",
+            "changed=0; "
+            "apply() { kind=$1; shift; before=$1; shift; for pair in \"$@\"; do key=${pair%=*}; value=${pair#*=}; "
+            "if ! printf '%s\\n' \"$before\" | grep -Fxq \"$pair\"; then "
+            "if [ \"$kind\" = global ]; then settings put global \"$key\" \"$value\" || return 1; "
+            "else device_config put bluetooth \"$key\" \"$value\" || return 1; fi; changed=1; fi; done; }; "
+            "verify() { actual=$1; shift; for pair in \"$@\"; do "
+            "if ! printf '%s\\n' \"$actual\" | grep -Fxq \"$pair\"; then echo \"Readback failed: $pair\"; return 1; fi; done; }; "
+            "set -- ble_scan_low_power_interval_ms=100 ble_scan_low_power_window_ms=100 ble_scan_balanced_interval_ms=100 ble_scan_balanced_window_ms=100 ble_scan_low_latency_interval_ms=100 ble_scan_low_latency_window_ms=100; "
+            "before=$(settings list global) || exit 1; apply global \"$before\" \"$@\" || exit 1; "
+            "actual=$(settings list global) || exit 1; verify \"$actual\" \"$@\" || exit 1; "
+            "set -- screen_off_low_power_interval_millis=100 screen_off_low_power_window_millis=100 screen_off_balanced_interval_millis=100 screen_off_balanced_window_millis=100 scan_timeout_millis=315360000000; "
+            "before=$(device_config list bluetooth) || exit 1; apply bluetooth \"$before\" \"$@\" || exit 1; "
+            "actual=$(device_config list bluetooth) || exit 1; verify \"$actual\" \"$@\" || exit 1; "
+            "if [ \"$changed\" = 1 ]; then echo Configured; else echo Unchanged; fi",NULL};
+        result=run(req,args);
     } else if (!strcmp(op,"locationenable") && fields==2) {
         // Android 11+ exposes the location service shell command. Older
         // releases use the secure setting for the current user.
