@@ -23,7 +23,7 @@ function Field({ label, children }) {
   </div>;
 }
 const Input = ({ value, onChange, ...props }) => <input className="field-input min-w-0 w-full px-2 py-2" value={value} onChange={e => onChange(e.target.value)} {...props} />;
-const Check = ({ label, checked, onChange }) => <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-5" checked={checked} onChange={e => onChange(e.target.checked)} />{label}</label>;
+const Check = ({ label, checked, onChange, disabled }) => <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-5" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />{label}</label>;
 const Muted = ({ children }) => <p className="text-sm text-slate-400">{children}</p>;
 const editable = config => Object.fromEntries(['server', 'nickname', 'command', 'alerts', 'lowBattery',
   'criticalBattery', 'hotBattery', 'overlay', 'idleSeconds', 'feedback'].map(key => [key, config[key] ??
@@ -52,7 +52,7 @@ function InstalledBuild({s,operate,busy,online,dirty}) {
       {update.automaticBlocked&&<Muted>Automatic retry is disabled for this failed release. You can retry manually.</Muted>}
       {update.lastCheck>0&&<Muted>Last checked: {new Date(update.lastCheck).toLocaleString()}</Muted>}
       <div className="flex flex-wrap gap-2">
-        <Button disabled={disabled||update.phase==='READY'} onClick={()=>operate('checkUpdate')}>Check for updates</Button>
+        <Button disabled={disabled||update.requested} onClick={()=>operate('checkUpdate')}>Check for updates</Button>
         {canInstall&&<Button disabled={disabled||!s.root||dirty||update.requested} onClick={()=>setConfirm(true)}>Install update</Button>}
         {update.requested&&!update.automatic&&!working&&<Button disabled={busy||!online} onClick={()=>operate('cancelUpdate')}>Cancel pending installation</Button>}
       </div>
@@ -62,7 +62,8 @@ function InstalledBuild({s,operate,busy,online,dirty}) {
       </div>}
       {dirty&&<Muted>Save or discard configuration edits before installing.</Muted>}
       <Check label="Install updates automatically while the phone is asleep" checked={!!update.automatic}
-        onChange={value=>{if(!busy&&online&&!update.requested&&update.phase!=='INSTALLING')operate('autoUpdate',{enabled:value})}}/>
+        disabled={busy||!online||update.requested||update.phase==='INSTALLING'}
+        onChange={value=>operate('autoUpdate',{enabled:value})}/>
       <Muted>Checks automatically every six hours. Installs only when no controller, screen or photo operation is in progress and the phone has enough power. This is a development build; the public signing key does not authenticate the publisher.</Muted>
     </>}
     <a className="text-sm" href="https://github.com/legop3/rover-reeler/releases/latest" target="_blank" rel="noreferrer">Latest APK release</a>

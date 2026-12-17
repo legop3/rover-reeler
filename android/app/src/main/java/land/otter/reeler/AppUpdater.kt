@@ -54,12 +54,12 @@ internal class AppUpdater(
         .put("bytes",downloaded).put("totalBytes",release?.apk?.size ?: 0)
         .put("lastCheck",lastCheck).put("lastResult",lastResult ?: JSONObject.NULL)
         .put("waiting",waiting ?: JSONObject.NULL).put("requested",manual)
-        .put("eligible",!working&&release!=null&&blocker(false)==null)
         .put("automaticBlocked",release?.code?.let { it==attemptedCode&&it>BuildConfig.VERSION_CODE } ?: false)
     fun checkNow(){
         check(!working){"Update operation in progress"}
-        check(phase!="READY"){"A verified update is already downloaded"}
-        manual=false;waiting=null;release=null;downloaded=0
+        check(!manual){"Cancel the pending installation before checking again"}
+        download.cleanup()
+        waiting=null;release=null;downloaded=0
         phase="CHECKING";detail="Checking official Android releases";changed()
         worker.execute {
             val result=runCatching { download.latest() }
@@ -84,7 +84,12 @@ internal class AppUpdater(
     }
     fun cancelPending(){
         check(!installing){"Installation has already started"}
-        manual=false;waiting=null;changed()
+        manual=false;waiting=null
+        if(phase=="READY"){
+            download.cleanup();downloaded=0
+            phase="AVAILABLE";detail="Update ${release?.version} available"
+        }
+        changed()
     }
     private fun startDownload(){
         val candidate=release ?: return

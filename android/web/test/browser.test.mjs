@@ -113,7 +113,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
           updateOperations.push('install');state.update={...state.update,phase:'READY',detail:'Verified APK ready',requested:true,waiting:'Waiting for the phone to sleep'};
         }
         if(data.operation==='cancelUpdate'){
-          updateOperations.push('cancel');state.update.requested=false;state.update.waiting=null;
+          updateOperations.push('cancel');state.update.requested=false;state.update.waiting=null;state.update.phase='AVAILABLE';state.update.detail='Update 0.5.0-dev.32 available';
         }
         if (data.operation === 'learn') {
           learnedDevices.push(data.device);
