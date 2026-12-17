@@ -14,7 +14,8 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pin a supported OS for Playwright 1.56.1; ubuntu-latest can move ahead of its browser dependencies.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: android
