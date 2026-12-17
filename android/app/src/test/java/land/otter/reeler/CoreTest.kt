@@ -9,6 +9,19 @@ class CoreTest {
         val config = Config(server = "https://example.org", nickname = "Photo station", command = "camera")
         assertEquals(config, Config.parse(config.json()))
     }
+    @Test fun learnedBindingsPersistAndRejectDuplicateInputs() {
+        val first = Binding("0123456789abcdef", "Controller", InputCode(1, 30, 1))
+        val second = Binding("0123456789abcdef", "Controller", InputCode(3, 16, -1))
+        val config = Config(activity = "youtube", armed = true, idleSeconds = 180,
+            bindings = mapOf(Control.NEXT to first, Control.LIKE to second))
+        assertEquals(config, Config.parse(config.json()))
+        assertEquals(Config(), Config.parse(JSONObject()))
+        val duplicate = config.copy(bindings = mapOf(Control.NEXT to first, Control.LIKE to first))
+        try { Config.parse(duplicate.json()); fail("Duplicate physical input accepted") }
+        catch (_: IllegalArgumentException) {}
+        try { InputCode(3, 0, 1); fail("Unsupported axis accepted") }
+        catch (_: IllegalArgumentException) {}
+    }
     @Test fun rejectsInvalidConfig() {
         for (bad in listOf(
             JSONObject().put("server", "file:///tmp/test"),
@@ -39,6 +52,8 @@ class CoreTest {
     @Test fun publicCommandsAreExactAndNonAdministrative() {
         assertEquals("status", publicCommand(" REELER   Status ", "reeler"))
         assertEquals("help", publicCommand("reeler", "reeler"))
+        assertEquals("youtube", publicCommand("reeler youtube", "reeler"))
+        assertEquals("stats", publicCommand("reeler stats", "reeler"))
         for (text in listOf("reeler reboot", "reeler next", "hello reeler", "reelers status", "reeler status now", "!reeler status"))
             assertNull(publicCommand(text, "reeler"))
     }

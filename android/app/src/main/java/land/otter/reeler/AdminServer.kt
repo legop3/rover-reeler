@@ -38,6 +38,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                 val body = data["postData"] ?: "{}"
                 when (session.uri) {
                     "/api/config" -> response(Response.Status.OK, "application/json", core.save(body))
+                    "/api/station" -> response(Response.Status.OK, "application/json", core.operate(body))
                     "/api/root/check" -> { core.retryRoot(); json(Response.Status.ACCEPTED, JSONObject().put("accepted", true)) }
                     else -> json(Response.Status.NOT_FOUND, error("Not found"))
                 }

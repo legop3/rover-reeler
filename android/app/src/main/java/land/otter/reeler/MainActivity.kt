@@ -18,7 +18,7 @@ class MainActivity : Activity() {
     private var attempts = 0
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startForegroundService(Intent(this, ApplianceService::class.java))
+
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
@@ -35,6 +35,10 @@ class MainActivity : Activity() {
         }
         setContentView(web)
         web.loadUrl(home)
+    }
+    override fun onResume() {
+        super.onResume()
+        startForegroundService(Intent(this, ApplianceService::class.java).setAction("land.otter.reeler.MAINTENANCE"))
     }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)

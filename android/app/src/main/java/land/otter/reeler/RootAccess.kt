@@ -27,6 +27,20 @@ class RootAccess(private val packageName: String) {
         return if (result.ok && result.message == "0") Result(true, "Root granted")
         else Result(false, result.message.ifBlank { "Root access denied" })
     }
+    fun allowMediaAccess(): Result {
+        require(packageName.matches(Regex("[a-zA-Z0-9_.]+")))
+        val service = "$packageName/$packageName.MediaAccess"
+        // Keep other enabled accessibility services intact. No global security changes.
+        return execute("old=\$(settings get secure enabled_accessibility_services); " +
+            "case \":\$old:\" in *:\'$service\':*|*:\'$packageName/.MediaAccess\':*) ;; *) " +
+            "if [ -z \"\$old\" ] || [ \"\$old\" = null ]; then old='$service'; " +
+            "else old=\"\$old:$service\"; fi; " +
+            "settings put secure enabled_accessibility_services \"\$old\" || exit 1;; esac; " +
+            "settings put secure accessibility_enabled 1", 10)
+    }
+    fun screen(on: Boolean): Result = execute("input keyevent " + if (on) "224" else "223", 5)
+    fun launch(mode: ActivityMode): Result =
+        execute("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${mode.packageId}", 8)
     fun allowOverlay(): Result {
         require(packageName.matches(Regex("[a-zA-Z0-9_.]+")))
         return execute("cmd appops set $packageName SYSTEM_ALERT_WINDOW allow", 10)

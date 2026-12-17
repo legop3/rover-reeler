@@ -23,7 +23,25 @@ val buildWeb by tasks.registering(Exec::class) {
     }
 }
 
+val nativeInput = layout.buildDirectory.dir("generated/reelerNativeInput")
+val inputNdkVersion = "27.2.12479018"
+val sdkLocation = androidComponents.sdkComponents.sdkDirectory
+val buildInput by tasks.registering(Exec::class) {
+    val source = project.file("../native")
+    inputs.dir(source)
+    inputs.property("ndkVersion", inputNdkVersion)
+    outputs.dir(nativeInput)
+    doFirst {
+        val sdk = sdkLocation.get().asFile
+        commandLine("bash", source.resolve("build.sh").absolutePath,
+            sdk.resolve("ndk/$inputNdkVersion").absolutePath, nativeInput.get().asFile.absolutePath)
+    }
+}
+
 android {
+    ndkVersion = inputNdkVersion
+    sourceSets.getByName("main").jniLibs.srcDir(nativeInput)
+    packaging.jniLibs.useLegacyPackaging = true
     sourceSets.getByName("main").assets.srcDir(webAssets)
     namespace = "land.otter.reeler"
     compileSdk = 35
@@ -31,8 +49,8 @@ android {
         applicationId = "land.otter.reeler"
         minSdk = 28
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        versionCode = 2
+        versionName = "0.2.0-dev"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -56,7 +74,7 @@ android {
         )
     }
 }
-tasks.named("preBuild") { dependsOn(buildWeb) }
+tasks.named("preBuild") { dependsOn(buildWeb, buildInput) }
 
 dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")

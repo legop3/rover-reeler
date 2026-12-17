@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Single owner of configuration, status and MRR lifecycle. */
-class ApplianceCore(private val context: Context, private val overlayChanged: (Boolean) -> Unit) {
+class ApplianceCore(private val context: Context, private val overlayChanged: (Boolean, Boolean) -> Unit) {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val rootWorker = Executors.newSingleThreadExecutor()
     private val store = ConfigStore(File(context.filesDir, "config.json"))
@@ -32,6 +32,8 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     private var battery = BatteryReading(null, false, false, null)
     private var devices = JSONArray()
     private val mrr = MrrClient(executor, ::publish, ::log, ::reportProblems, ::answer)
+    private val station = Station(context, executor, root, { config }, { rootOk && configError == null },
+        ::persistStation, ::stationChanged, ::stationEvent)
     @Volatile private var snapshot = "{}"
     @Volatile private var closed = false
 
@@ -39,27 +41,64 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         executor.execute {
             try { config = store.load() }
             catch (e: Exception) { configError = "Configuration could not be read. Existing file preserved."; log(configError!!) }
+            station.initialize()
             poll()
             checkRoot()
         }
         executor.scheduleWithFixedDelay({
             try { poll() } catch (e: Exception) { log("Health check failed: ${e.message}"); publish() }
         }, 3, 3, TimeUnit.SECONDS)
+        executor.scheduleWithFixedDelay({
+            try { station.tick() } catch (e: Exception) { log("Station operation failed: ${e.message}"); publish() }
+        }, 500, 500, TimeUnit.MILLISECONDS)
     }
 
     fun state(): String = snapshot
     fun save(raw: String): String {
-        val next = Config.parse(JSONObject(raw))
+        val requested = Config.parse(JSONObject(raw))
         return executor.submit<String> {
             check(configError == null) { "Existing configuration needs recovery before it can be changed" }
+            val next = requested.copy(bindings = config.bindings, activity = config.activity, armed = config.armed)
             store.save(next)
             config = next
+            station.configurationChanged()
             log("Configuration saved")
             tracker.update(battery, config)
             mrr.configure(config, rootOk)
             updateOverlay()
             publish()
             snapshot
+        }.get(8, TimeUnit.SECONDS)
+    }
+
+    private fun persistStation(next: Config) {
+        check(configError == null) { "Existing configuration needs recovery" }
+        store.save(next); config = next
+    }
+    private fun stationEvent(message: String, alert: Boolean) {
+        log(message)
+        if (alert && config.alerts && mrr.ready) mrr.send(message)
+    }
+    private fun stationChanged() { updateOverlay(); publish() }
+    fun enterMaintenance() { executor.execute { station.pause() } }
+    fun resumeFromOverlay() { executor.execute {
+        runCatching { station.resume() }.onFailure { log(it.message ?: "Could not resume"); publish() }
+    } }
+    fun operate(raw: String): String {
+        val j = JSONObject(raw)
+        return executor.submit<String> {
+            check(configError == null) { "Existing configuration needs recovery" }
+            when (j.getString("operation")) {
+                "maintenance" -> station.pause()
+                "resume" -> station.resume()
+                "select" -> station.select(j.getString("activity"))
+                "learn" -> station.learn(Control.valueOf(j.getString("control")), j.getString("device"))
+                "cancelLearn" -> station.cancelLearn()
+                "clear" -> station.clear(Control.valueOf(j.getString("control")))
+                "test" -> station.test()
+                else -> throw IllegalArgumentException("Unknown station operation")
+            }
+            publish(); snapshot
         }.get(8, TimeUnit.SECONDS)
     }
 
@@ -72,12 +111,14 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         rootWorker.execute {
             val result = root.check()
             val overlayResult = if (result.ok && !Settings.canDrawOverlays(context)) root.allowOverlay() else null
+            val mediaResult = if (result.ok && MediaAccess.connected == null) root.allowMediaAccess() else null
             if (!closed) executor.execute {
                 rootBusy = false
                 rootOk = result.ok
                 rootStatus = result.message
                 log(if (rootOk) "Root access granted" else "Root access unavailable")
                 if (overlayResult != null && !Settings.canDrawOverlays(context)) log("Overlay access unavailable: ${overlayResult.message}")
+                if (mediaResult != null && !mediaResult.ok) log("Media access unavailable: ${mediaResult.message}")
                 mrr.configure(config, rootOk)
                 updateOverlay()
                 publish()
@@ -85,7 +126,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }
     }
 
-    private fun updateOverlay() = overlayChanged(rootOk && config.overlay && Settings.canDrawOverlays(context))
+    private fun updateOverlay() = overlayChanged(rootOk && config.overlay && Settings.canDrawOverlays(context), station.maintenance)
     private fun poll() {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (intent != null) {
@@ -116,14 +157,20 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         publish()
     }
     private fun reportProblems() {
-        if (config.alerts) tracker.problems().takeIf { it.isNotEmpty() }?.let { mrr.send(it.joinToString(" ")) }
+        if (config.alerts) (tracker.problems() + station.problems()).takeIf { it.isNotEmpty() }?.let { mrr.send(it.joinToString(" ")) }
     }
     private fun answer(command: String): String = when (command) {
-        "status" -> "Setup build; no activity active. Battery ${battery.percent?.let { "$it%" } ?: "unknown"}, " +
+        "status" -> "${ActivityMode.from(config.activity).title}: ${station.json().optString("status")}. " +
+            "Battery ${battery.percent?.let { "$it%" } ?: "unknown"}, " +
             (if (battery.charging) "charging" else if (battery.plugged) "external power connected" else "on battery") +
-            ". Physical controller not configured."
-        "modes" -> "No activities are installed in this development build."
-        else -> "${config.command} status: device health; ${config.command} modes: available activities."
+            ". ${config.bindings.size}/3 controls learned. " + station.problems().joinToString(" ")
+        "modes" -> ActivityMode.entries.joinToString("; ") {
+            "${config.command} ${it.id}: ${it.title}" +
+                (if (context.packageManager.getLaunchIntentForPackage(it.packageId) == null) " (not installed)" else "")
+        }
+        "stats" -> station.stats()
+        "instagram", "youtube" -> runCatching { station.select(command) }.getOrElse { it.message ?: "Activity unavailable" }
+        else -> "${config.command} modes, status, stats, instagram, youtube. Front left: next; front right: like; side: previous. Physical controls only."
     }
     private fun log(message: String) {
         events.addFirst(JSONObject().put("time", System.currentTimeMillis()).put("message", message.take(300)))
@@ -136,7 +183,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             put("root", rootOk); put("rootStatus", rootStatus)
             put("overlayAvailable", Settings.canDrawOverlays(context))
             put("mrr", mrr.state); put("mrrReady", mrr.ready); put("serverMode", mrr.mode ?: JSONObject.NULL)
-            put("activity", "Setup"); put("battery", battery.percent ?: JSONObject.NULL)
+            put("activity", ActivityMode.from(config.activity).title); put("station", station.json()); put("battery", battery.percent ?: JSONObject.NULL)
             put("charging", battery.charging); put("plugged", battery.plugged); put("temperature", battery.temperature ?: JSONObject.NULL)
             put("screenOn", context.getSystemService(PowerManager::class.java).isInteractive)
             put("uptime", SystemClock.elapsedRealtime() / 1000)
@@ -147,7 +194,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     fun close() {
         closed = true
         rootWorker.shutdownNow()
-        executor.execute { mrr.close() }
+        executor.execute { station.close(); mrr.close() }
         executor.shutdown()
     }
 }

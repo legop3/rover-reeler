@@ -31,13 +31,14 @@ class ApplianceService : Service() {
     private var server: AdminServer? = null
     private var overlay: Button? = null
     private var destroyed = false
+    private var maintenance = true
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("appliance", "Rover Reeler", NotificationManager.IMPORTANCE_LOW))
-        startForeground(1, notification("Appliance setup and monitoring"))
-        val appliance = ApplianceCore(this) { visible -> handler.post { if (!destroyed) setOverlay(visible) } }
+        startForeground(1, notification("Appliance monitoring and controls"))
+        val appliance = ApplianceCore(this) { visible, paused -> handler.post { if (!destroyed) { maintenance = paused; setOverlay(visible) } } }
         core = appliance
         try {
             server = AdminServer(this, appliance).also { it.start(5000, false) }
@@ -48,7 +49,10 @@ class ApplianceService : Service() {
             stopSelf()
         }
     }
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "land.otter.reeler.MAINTENANCE") core?.enterMaintenance()
+        return START_STICKY
+    }
     private fun notification(text: String): Notification =
         Notification.Builder(this, "appliance")
             .setSmallIcon(android.R.drawable.ic_menu_manage)
@@ -63,21 +67,36 @@ class ApplianceService : Service() {
             overlay = null
             return
         }
-        if (overlay != null) return
+        if (overlay != null) {
+            overlay?.text = if (maintenance) "▶" else "⚙"
+            overlay?.contentDescription = if (maintenance) "Resume Rover Reeler" else "Enter Rover Reeler maintenance"
+            val params = overlay?.layoutParams as? WindowManager.LayoutParams
+            if (params != null) {
+                val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    (if (!maintenance) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0)
+                if (params.flags != flags) { params.flags = flags; runCatching { wm.updateViewLayout(overlay, params) } }
+            }
+            return
+        }
         val button = Button(this).apply {
-            text = "⚙"
-            contentDescription = "Open Rover Reeler settings"
+            text = if (maintenance) "▶" else "⚙"
+            contentDescription = if (maintenance) "Resume Rover Reeler" else "Enter Rover Reeler maintenance"
             textSize = 15f
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             setPadding(0, 0, 0, 0)
             setOnClickListener {
-                startActivity(Intent(this@ApplianceService, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                if (maintenance) core?.resumeFromOverlay()
+                else {
+                    core?.enterMaintenance()
+                    startActivity(Intent(this@ApplianceService, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                }
             }
         }
         val size = (40 * resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                (if (!maintenance) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0), PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.END
             y = (32 * resources.displayMetrics.density).toInt()
         }

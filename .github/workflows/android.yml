@@ -34,12 +34,18 @@ jobs:
       - name: Set up Android SDK and required packages
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-35 build-tools;35.0.0
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018
       - name: Verify Android SDK
         run: |
           sdkmanager --version
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          test -d "$ANDROID_HOME/ndk/27.2.12479018"
+      - name: Check native input helper on host
+        run: |
+          cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror native/controller.c -o /tmp/reeler-input
+          /tmp/reeler-input list
+          if /tmp/reeler-input capture /etc/passwd abc; then exit 1; fi
       - name: Run unit tests and build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
       - name: Install browser for UI integration tests
@@ -54,6 +60,8 @@ jobs:
             unzip -l "$apk" | grep -F 'assets/web/index.html'
             unzip -l "$apk" | grep -F 'assets/web/app.js'
             unzip -l "$apk" | grep -F 'assets/web/style.css'
+            unzip -l "$apk" | grep -F 'lib/arm64-v8a/libreeler_input.so'
+            unzip -l "$apk" | grep -F 'lib/x86_64/libreeler_input.so'
           done
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

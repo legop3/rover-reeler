@@ -1,6 +1,6 @@
 # Android appliance
 
-The first development milestone is the root-required setup and monitoring service. It is not a replacement for Key Mapper yet.
+The second development milestone adds the physical controller, media activity, maintenance and idle/wake runtime. Device-specific behavior is not yet verified; keep the existing Key Mapper configuration available as a fallback.
 
 ## Implemented in this milestone
 
@@ -8,13 +8,16 @@ The first development milestone is the root-required setup and monitoring servic
 - Root check using su and a fixed root operation to request overlay permission. Root is mandatory for the MRR connection. Configuration remains accessible for troubleshooting denied root.
 - One bundled React web configuration interface using the actual pinned upstream MRR CardFrame, shared styles and themes, served on port 8080, displayed locally in a WebView or remotely at the phone's LAN IPv4 address. No application-level authentication; only use a trusted local network or VPN. Host and cross-origin mutation checks are not authentication.
 - Atomic local settings storage, validation, live status, bounded in-memory event history and Android input device inventory.
-- Floating human settings button when overlay permission is available. Full maintenance/resume lifecycle will be integrated with activity and input ownership; the current button opens configuration only.
-- MRR spectator client with acknowledgement handling, reconnect, session snapshot/patch/resync, exact prefix-free help/status/modes commands and battery/charging/temperature alerts.
+- Floating maintenance / resume button, also controlled by the shared web interface.
+- Native USB/Bluetooth evdev discovery, explicit per-device button learning and bounded test sessions, key/hat press edge handling, exclusive interception of selected dedicated controller nodes, and controller disconnect/reconnect announcements.
+- Shared serialized lifecycle for Instagram Reels and YouTube Shorts, boot restore after the appliance has been armed, foreground/accessibility readiness checks, bounded recovery, physical-only media actions, idle sleep/wake and audible press feedback. The accessibility service is enabled by root without removing other services.
+- Prefix-free recreational activity selection and session usage counts; no administrative or simulated-button chat commands.
+- MRR spectator client with acknowledgement handling, reconnect, session snapshot/patch/resync, exact prefix-free help/status/modes/stats/instagram/youtube commands and battery/charging/temperature alerts.
 - Independent Android GitHub Actions build, unit tests, development APK artifacts and automatic GitHub Releases publication after successful main-branch builds.
 
 ## Not yet implemented
 
-The activity lifecycle, controller learning and interception, actual media actions, inactivity sleep/wake, controller assignment alerts, Photo Booth, upload sharing, full maintenance mode, remote desktop, backup/restore UI remain future implementation work as specified in DESIGN.md. Do not disable your working input mapper yet.
+Photo Booth, photo upload/sharing, remote desktop, complete backup/restore UI, richer audio/brightness settings, broader directional-axis support and persistent per-activity usage statistics remain future implementation work as specified in DESIGN.md. Current native capture is for dedicated USB/Bluetooth keyboard or gamepad event nodes; it consumes the whole selected node while active, including unused inputs. Unselected nodes remain untouched. General-purpose forwarding of unrelated events from a selected shared keyboard is not implemented. Media UI recognition depends on installed application versions and must be tested on the target phone.
 
 ## Development installation
 
@@ -42,14 +45,22 @@ curl -fsS http://PHONE_IP:8080/api/config \
 
 The backup covers the existing appliance configuration, not event history or browser-local theme preferences. Future updates signed with the same certificate can be installed over the existing app without losing settings.
 
-Local build with JDK 17, Gradle 8.9, Node.js 22.13+, npm, Git and Android SDK platform 35. Gradle builds the frontend automatically, fetching only the pinned upstream MRR web UI source and bundling the generated assets into the APK:
+Local build with JDK 17, Gradle 8.9, Node.js 22.13+, npm, Git, Android SDK platform 35 and NDK 27.2.12479018. Gradle builds the frontend automatically, fetching only the pinned upstream MRR web UI source and bundling the generated assets into the APK:
 
 ```sh
 cd android
 gradle :app:testDebugUnitTest :app:assembleDebug
 ```
 
-Actual root-manager, boot, overlay and Socket.IO behavior need verification on the target device. The unit tests exercise configuration, health transitions and the public command parser, not hardware integration.
+### Test the physical appliance
+
+1. Install the updated APK over the persistently signed previous build. Open Rover Reeler, check root and media accessibility status. Install/sign into Instagram and YouTube normally. Make sure the phone has no screen lock.
+2. In Controller, enter maintenance, choose the dedicated rover keyboard/gamepad, then learn front left, front right and side by pressing the physical controls. Learn each distinct input. Use Test learned buttons to check assignments without media actions. Learning/test automatically end after 30 seconds.
+3. Disable the old Key Mapper mappings for the rover controller (keep the old config). Select Instagram or YouTube on Activities, then Resume appliance on Overview. A successful setup must recognize the short-video surface before actions are dispatched; if it does not, use maintenance and report the status. Reeler never intentionally toggles an already-liked item.
+4. Verify one press per action, holding a button, disconnect/reconnect, maintenance allowing normal Android input, switching activities, and sleep after configured physical inactivity. Press a mapped button while asleep: wake, restore the selected short-video surface and attempt the intended action once. Test with MRR disconnected and after reboot. The overlay is a gear in active mode and resume triangle in maintenance; opening the Android configuration app also enters maintenance.
+5. Try chat commands `reeler status`, `reeler modes`, `reeler instagram`, `reeler youtube`, `reeler stats`. Selection while asleep does not wake the display. No chat command sends a physical button action.
+
+CI checks host native compilation, native Android ABI packaging, Kotlin unit tests and browser configuration interactions against a fixture. Actual evdev grabs, Bluetooth identity across reconnects, root-manager behavior, Android sleep/wake, media UI recognition and gestures need target-device validation. Counts record accepted presses and dispatched action requests, not confirmed video navigation or likes.
 
 ## Web UI
 

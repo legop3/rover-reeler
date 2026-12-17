@@ -8,12 +8,17 @@ import { chromium } from 'playwright';
 test('bundled MRR interface loads, polls, edits and saves using the phone API', { timeout: 60000 }, async () => {
   const dir = resolve(process.env.REELER_WEB_OUT || '../app/build/generated/reelerWebAssets/web');
   const initial = { server: 'https://mrr.example', nickname: 'Reeler', command: 'reeler', alerts: true,
-    lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true };
+    lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true, idleSeconds: 120, feedback: true };
   const state = { config: { ...initial }, root: true, rootStatus: 'Root granted', overlayAvailable: true,
     mrr: 'Connected as spectator', mrrReady: true, serverMode: 'open', activity: 'Setup', battery: 78,
     plugged: true, charging: true, temperature: 31.5, uptime: 123, screenOn: true,
     addresses: ['192.168.0.20'], devices: [{ name: 'Test keyboard', descriptor: 'abc', external: true }],
-    events: [{ time: 1000, message: 'Root access granted' }], configError: null };
+    events: [{ time: 1000, message: 'Root access granted' }], configError: null,
+    station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
+      accessibility: true, stats: '0 accepted physical presses', ready: false,
+      controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
+      bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
+      available: [{id:'instagram',title:'Instagram Reels',installed:true},{id:'youtube',title:'YouTube Shorts',installed:true}] } };
   let saves = 0, checks = 0;
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
@@ -27,6 +32,23 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       }
       let body = ''; for await (const part of req) body += part;
       res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/station') {
+        const data = JSON.parse(body);
+        if (data.operation === 'learn') {
+          assert.equal(data.device,'0123456789abcdef');
+          state.station.learning = data.control;
+          state.station.learnStatus = 'Waiting for physical press';
+        }
+        if (data.operation === 'cancelLearn') {
+          state.station.learning = null;
+          state.station.learnStatus = 'Learning or test ended';
+        }
+        if (data.operation === 'select') {
+          state.station.activity = data.activity;
+          state.station.title = 'YouTube Shorts';
+        }
+        res.end(JSON.stringify(state)); return;
+      }
       if (req.url === '/api/config') { state.config = JSON.parse(body); saves++; res.end(JSON.stringify(state)); return; }
       if (req.url === '/api/root/check') { checks++; res.end('{"accepted":true}'); return; }
     }
@@ -50,6 +72,15 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button', { name: 'Check root again' }).click();
     await page.getByText('Root check requested.', { exact: true }).waitFor();
     assert.equal(checks, 1);
+    await page.getByRole('button', { name: 'Controller', exact: true }).click();
+    await page.getByLabel('Connected external controller').selectOption('0123456789abcdef');
+    await page.getByRole('button', { name: 'Learn button', exact: true }).first().click();
+    await page.getByText('Waiting for physical press', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'End learning / test' }).click();
+    await page.getByText('Learning or test ended', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Activities', exact: true }).click();
+    await page.getByRole('button', { name: 'Select activity', exact: true }).last().click();
+    await page.getByText('YouTube Shorts: Maintenance', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const nickname = page.getByLabel('Bot nickname');
     await nickname.fill('New station');
