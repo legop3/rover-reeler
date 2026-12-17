@@ -188,9 +188,10 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
   const [visible,setVisible]=useState(!document.hidden);
   const video=useRef(null),pointer=useRef(null),manual=useRef(false),alive=useRef(false);
   const [text,setText]=useState(''),[key,setKey]=useState(66),[recordMode,setRecordMode]=useState('element');
-  const [elements,setElements]=useState([]),[chosen,setChosen]=useState(0);
+  const [elements,setElements]=useState([]),[chosen,setChosen]=useState(0),[matchId,setMatchId]=useState(false);
   useEffect(()=>{setElements([]);setChosen(0);setRecordMode('element');},[teaching,packageId]);
   useEffect(()=>{setElements([]);setChosen(0);},[stream]);
+  useEffect(()=>setMatchId(false),[elements,chosen]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{const update=()=>setVisible(!document.hidden);document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);},[]);
   useEffect(()=>{
@@ -338,10 +339,11 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
     {!!elements.length&&teaching&&<div className="space-y-2" role="group" aria-label="Detected elements">
       <p className="font-semibold">Detected elements at selected point</p>
       {elements.map((el,i)=><button type="button" className="button-dark w-full px-3 py-2 text-left" aria-pressed={chosen===i} key={el.target} onClick={()=>setChosen(i)}>
-        <div className="font-semibold">{el.label}</div><div className="text-xs break-all">{[el.role,el.id,el.scope].filter(Boolean).join(" · ")}</div>
+        <div className="font-semibold">{el.label}</div><div className="text-xs break-all">{[el.role,el.id,el.text&&el.text!==el.label?el.text:"",el.scope].filter(Boolean).join(" · ")}</div>
         {el.count>1&&<Muted>Repeated element: occurrence {el.occurrence} of {el.count}. Will stop if the group size changes.</Muted>}
       </button>)}
-      <Button disabled={working||limitReached} onClick={()=>{const el=elements[chosen];if(teaching==="ready")onReady?.(el.target);else onTeach?.({kind:"CLICK",target:el.target});setElements([]);setMessage("Selected "+el.label);}}>{teaching==="ready"?"Use element for readiness":"Add selected element"}</Button>
+      {elements[chosen]?.resourceTarget&&elements[chosen].resourceTarget!==elements[chosen].target&&<Check label="Match resource ID only (allow the element label to change)" checked={matchId} onChange={setMatchId}/>}
+      <Button disabled={working||limitReached} onClick={()=>{const el=elements[chosen],target=matchId&&el.resourceTarget?el.resourceTarget:el.target;if(teaching==="ready")onReady?.(target);else onTeach?.({kind:"CLICK",target});setElements([]);setMessage("Selected "+el.label);}}>{teaching==="ready"?"Use element for readiness":"Add selected element"}</Button>
       <Button onClick={()=>setElements([])}>Cancel selection</Button>
     </div>}
     <Muted>{localWebView?'Record on the physical phone to open the selected app, prepare its screen and teach a touch. Reeler returns to this editor afterward.':'Live video is only available in maintenance.'}</Muted>
@@ -396,6 +398,7 @@ function Activities({s, operate, busy, online}) {
   return <>
     <Card title="Activities" meta={station.maintenance?'Maintenance':'Active'}>
       <p>{station.title}: {station.status}</p>
+      {!station.accessibility&&<p role="status" className="text-sm">Enable Rover Reeler in Android Accessibility settings to select and activate UI elements. If Android denies access, allow restricted settings in Rover Reeler’s App info first.</p>
       {!profiles.length&&<Muted>No activities yet. Add an app and teach its controls to get started.</Muted>}
       <div className="flex flex-wrap gap-2">
         {!station.maintenance&&<Button disabled={locked} onClick={()=>operate('maintenance')}>Enter maintenance</Button>}

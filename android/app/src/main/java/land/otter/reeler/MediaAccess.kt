@@ -47,7 +47,7 @@ class MediaAccess : AccessibilityService() {
         val task = FutureTask(block); main.post(task)
         return try { task.get(3,TimeUnit.SECONDS) } finally { task.cancel(false) }
     }
-    private data class Page(val surface: Surface,val nodes: List<AccessibilityNodeInfo> = emptyList(),val bounds: Rect = Rect())
+    private data class Page(val surface: Surface,val nodes: List<AccessibilityNodeInfo> = emptyList(),val bounds: Rect = Rect(),val parents:List<Int> = emptyList())
     private fun labels(n: AccessibilityNodeInfo) =
         listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     private fun matches(n: AccessibilityNodeInfo,target: String): Boolean {
@@ -70,10 +70,18 @@ class MediaAccess : AccessibilityService() {
         val pkg = root.packageName?.toString()
         if(pkg != profile.packageId) return Page(if(pkg in setOf("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.systemui")) Surface.BLOCKED else Surface.OTHER)
         val nodes = ArrayList<AccessibilityNodeInfo>()
-        val queue = ArrayDeque<AccessibilityNodeInfo>(); queue.add(root)
-        while(queue.isNotEmpty() && nodes.size < 700) {
-            val n = queue.removeFirst(); nodes.add(n)
-            if(queue.size < 700) for(i in 0 until minOf(n.childCount,100)) n.getChild(i)?.let { if(queue.size < 700) queue.add(it) }
+        val parents=ArrayList<Int>()
+        nodes.add(root);parents.add(-1)
+        // Keep the hierarchy from this snapshot; querying node.parent for
+        // hundreds of nodes individually adds binder round trips.
+        var index=0
+        while(index<nodes.size && nodes.size<700) {
+            val n=nodes[index]
+            for(i in 0 until minOf(n.childCount,100)) {
+                if(nodes.size>=700)break
+                n.getChild(i)?.let { nodes.add(it);parents.add(index) }
+            }
+            index++
         }
         val blocked = nodes.any { n ->
             n.isPassword || labels(n).any { label ->
@@ -83,15 +91,17 @@ class MediaAccess : AccessibilityService() {
             }
         }
         val bounds = Rect().also { root.getBoundsInScreen(it) }
-        val ready = profile.readyTarget.isBlank() || resolve(nodes,profile.readyTarget)!=null
-        return Page(if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME,nodes,bounds)
+        val page=Page(Surface.HOME,nodes,bounds,parents)
+        val ready = profile.readyTarget.isBlank() || resolve(page,profile.readyTarget)!=null
+        return page.copy(surface=if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME)
     }
     private fun click(n: AccessibilityNodeInfo,profile: ActivityProfile): Boolean {
         var node: AccessibilityNodeInfo?=n
         repeat(12) {
             val current=node ?: return false
             if(current.packageName?.toString()!=profile.packageId || current.isPassword) return false
-            if(current.isEnabled && (current.isClickable || current.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK }) && current.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true
+            if(current.isEditable || !current.isEnabled)return false
+            if(current.isClickable || current.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK })return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             node=current.parent
         }
         return false
@@ -116,19 +126,27 @@ class MediaAccess : AccessibilityService() {
         allowed() && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
     }
     private fun safe(value:CharSequence?) = value?.toString()?.trim()?.takeIf { it.length<=180 && it.none(Char::isISOControl) }.orEmpty()
-    private fun identity(node:AccessibilityNodeInfo):ElementIdentity {
-        val scope=ArrayList<String>()
-        var parent=node.parent
-        repeat(5) {
-            val p=parent ?: return@repeat
-            if(p.isPassword || p.isEditable) { parent=null;return@repeat }
-            listOf("id" to safe(p.viewIdResourceName),"description" to safe(p.contentDescription),"text" to safe(p.text))
-                .filter { (_,v)->v.isNotEmpty() && v.length<=165 }.forEach { (k,v)->scope.add("$k:$v") }
-            parent=p.parent
-        }
-        return ElementIdentity(safe(node.viewIdResourceName),safe(node.text),safe(node.contentDescription),safe(node.className),scope)
-    }
     private fun usable(n:AccessibilityNodeInfo)=n.isVisibleToUser && !n.isPassword && !n.isEditable && n.isEnabled
+    private fun identities(page:Page):Pair<List<AccessibilityNodeInfo>,List<ElementIdentity>> {
+        val all=page.nodes.map { node->
+            if(node.isPassword || node.isEditable)ElementIdentity()
+            else ElementIdentity(safe(node.viewIdResourceName),safe(node.text),safe(node.contentDescription),safe(node.className))
+        }
+        val visible=page.nodes.indices.filter { usable(page.nodes[it]) }
+        return visible.map { page.nodes[it] } to visible.map { index->
+            var parent=page.parents[index]
+            val scope=ArrayList<String>()
+            repeat(5) {
+                if(parent>=0) {
+                    val p=all[parent]
+                    listOf("id" to p.id,"description" to p.description,"text" to p.text)
+                        .filter { (_,v)->v.isNotEmpty() && v.length<=165 }.forEach { (k,v)->scope.add("$k:$v") }
+                    parent=page.parents[parent]
+                }
+            }
+            all[index].copy(context=scope)
+        }
+    }
     private fun clickable(n:AccessibilityNodeInfo,profile:ActivityProfile):Boolean {
         var node:AccessibilityNodeInfo?=n
         repeat(12) {
@@ -139,22 +157,21 @@ class MediaAccess : AccessibilityService() {
         }
         return false
     }
-    private fun resolve(nodes:List<AccessibilityNodeInfo>,target:String):AccessibilityNodeInfo? {
+    private fun resolve(page:Page,target:String):AccessibilityNodeInfo? {
         val selector=ElementSelector.decode(target)
-        if(selector==null)return nodes.filter { matches(it,target) }.singleOrNull()
-        val visible=nodes.filter(::usable)
-        return selector.resolve(visible.map(::identity))?.let { visible[it] }
+        if(selector==null)return page.nodes.filter { matches(it,target) }.singleOrNull()
+        val (visible,identities)=identities(page)
+        return selector.resolve(identities)?.let { visible[it] }
     }
-    private data class Choice(val node:AccessibilityNodeInfo,val selector:ElementSelector,val bounds:Rect)
+    private data class Choice(val node:AccessibilityNodeInfo,val selector:ElementSelector,val bounds:Rect,val resourceSelector:ElementSelector?)
     private fun choices(page:Page,profile:ActivityProfile,x:Int,y:Int,requireClick:Boolean):List<Choice> {
-        val nodes=page.nodes.filter(::usable)
-        val identities=nodes.map(::identity)
+        val (nodes,identities)=identities(page)
         return nodes.indices.mapNotNull { index->
             val n=nodes[index]
             val bounds=Rect().also { n.getBoundsInScreen(it) }
             if(!bounds.contains(x,y) || (requireClick && !clickable(n,profile)))return@mapNotNull null
             val selector=ElementSelector.choose(identities,index) ?: return@mapNotNull null
-            Choice(n,selector,bounds)
+            Choice(n,selector,bounds,ElementSelector.byResource(identities,index))
         }.sortedBy { it.bounds.width().toLong()*it.bounds.height() }.distinctBy { it.selector }.take(10)
     }
     /** The remote picker shows the actual accessible elements under the
@@ -166,6 +183,7 @@ class MediaAccess : AccessibilityService() {
             val b=c.bounds
             JSONObject().put("target",c.selector.encode()).put("label",c.selector.label())
                 .put("description",c.selector.description).put("text",c.selector.text).put("id",c.selector.id)
+                .put("resourceTarget",c.resourceSelector?.encode() ?: JSONObject.NULL)
                 .put("role",c.selector.role.substringAfterLast('.'))
                 .put("scope",c.selector.scope).put("occurrence",c.selector.occurrence+1).put("count",c.selector.count)
                 .put("x",b.left.toDouble()/width).put("y",b.top.toDouble()/height)
@@ -332,7 +350,7 @@ class MediaAccess : AccessibilityService() {
             if(!allowed()) return@onMain false
             val page=inspect(profile)
             if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain false
-            val node=resolve(page.nodes,s.target) ?: return@onMain false
+            val node=resolve(page,s.target) ?: return@onMain false
             allowed() && click(node,profile)
         }
         // Use exactly the same privileged touch path as remote maintenance.
@@ -351,14 +369,14 @@ class MediaAccess : AccessibilityService() {
     }
     fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean): MediaResult {
         var dispatched=false
-        for(s in steps) {
+        for((index,s) in steps.withIndex()) {
             if(!allowed()) return MediaResult(Surface.UNKNOWN,"Action cancelled",dispatched)
             if(!step(profile,s,root,allowed)) {
                 val state=probe(profile)
                 return MediaResult(state.surface,"Action stopped: ${state.message}. Check configured target or gesture.",dispatched)
             }
             if(s.kind!=StepKind.WAIT) dispatched=true
-            if(s!=steps.last() && (s.kind==StepKind.CLICK || s.kind==StepKind.KEY)) Thread.sleep(120)
+            if(index<steps.lastIndex && (s.kind==StepKind.CLICK || s.kind==StepKind.KEY)) Thread.sleep(120)
         }
         val state=probe(profile)
         return MediaResult(state.surface,if(steps.isEmpty()) "No action assigned" else "Configured action completed",dispatched,completed=true)

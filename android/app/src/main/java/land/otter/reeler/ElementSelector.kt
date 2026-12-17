@@ -43,14 +43,27 @@ internal data class ElementSelector(
             return ElementSelector(j.optString("id"),j.optString("text"),j.optString("description"),j.optString("role"),
                 j.optString("scope"),j.optInt("occurrence",0),j.optInt("count",1))
         }
+        /** Only offered as an explicit alternative: matching a stable ID
+         * may intentionally operate a control whose description changes. */
+        fun byResource(nodes:List<ElementIdentity>,index:Int):ElementSelector? {
+            val n=nodes[index]
+            if(n.id.isBlank())return null
+            val base=ElementSelector(id=n.id,role=n.role)
+            return (listOf(base)+n.context.distinct().map { base.copy(scope=it) }).firstOrNull { it.resolve(nodes)==index }
+        }
         fun choose(nodes:List<ElementIdentity>,index:Int):ElementSelector? {
             val n=nodes[index]
-            val base=runCatching { ElementSelector(n.id,n.text,n.description,n.role) }.getOrNull()
-            // Descriptive state such as Like/Unlike is significant. Never
-            // silently fall back to ID alone when a descriptive label changes.
+            // Prefer the accessibility description (often the action/state)
+            // over secondary text such as a changing counter. Keep an exact
+            // text variant for distinguishing otherwise identical elements.
+            val primary=runCatching { ElementSelector(n.id,if(n.description.isEmpty())n.text else "",n.description,n.role) }.getOrNull()
+            val exact=runCatching { ElementSelector(n.id,n.text,n.description,n.role) }.getOrNull()
             val candidates=buildList {
-                if(base!=null)add(base)
-                for(scope in n.context.distinct()) {
+                for(base in listOfNotNull(primary,exact).distinct()) {
+                    add(base)
+                    for(scope in n.context.distinct())add(base.copy(scope=scope))
+                }
+                if(primary==null)for(scope in n.context.distinct()) {
                     runCatching { ElementSelector(n.id,n.text,n.description,n.role,scope) }.getOrNull()?.let { add(it) }
                 }
             }

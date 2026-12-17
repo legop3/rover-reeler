@@ -67,6 +67,11 @@ class CoreTest {
         val selector=ElementSelector.choose(listOf(like,share),0)!!
         assertEquals(1,selector.resolve(listOf(share,like)))
         assertNull(selector.resolve(listOf(share,like.copy(description="Unlike"))))
+        val countLabel=like.copy(text="21")
+        assertEquals(0,ElementSelector.choose(listOf(countLabel),0)!!.resolve(listOf(countLabel.copy(text="22"))))
+        val byId=ElementSelector.byResource(listOf(like),0)!!
+        assertEquals(0,byId.resolve(listOf(like.copy(description="Unlike"))))
+        assertNull(ElementSelector.byResource(listOf(like,share),0))
         assertEquals(selector,ElementSelector.decode(selector.encode()))
         val step=ActionStep(StepKind.CLICK,selector.encode())
         assertEquals(step,ActionStep.parse(step.json()))
