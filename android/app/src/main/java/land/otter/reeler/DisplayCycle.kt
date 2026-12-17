@@ -64,18 +64,18 @@ internal class DisplayCycle {
      * that can independently turn off or wake the screen. */
     fun presentation(now:Long,idle:Long,awake:Boolean,held:Boolean,remote:Boolean,command:String):String? {
         if(!awake||remote||phase==Phase.MAINTENANCE||phase==Phase.ASLEEP)return null
-        if(phase==Phase.SLEEPING)return "Press a button to wake"
+        if(phase==Phase.SLEEPING)return "Press a\nbutton\nto wake"
         if(sleepEligible(awake,held)&&phase!=Phase.PREPARING){
             val remaining=((idle-(now-lastInteraction)).coerceAtLeast(0)+999)/1000
-            if(remaining<=8)return "Sleeping in\n${remaining.coerceAtLeast(1)}s"
+            if(remaining<=8)return "Sleeping\nin\n${remaining.coerceAtLeast(1)}s"
             // Give the chat instruction its own readable screen, before the
             // countdown. Both derive from the same deadline.
-            if(phase==Phase.READY&&remaining<=12)return "Chat:\n$command help"
+            if(phase==Phase.READY&&remaining<=12)return "Chat:\n$command\nhelp"
         }
         return when(phase){
-            Phase.WAKING,Phase.PREPARING -> "Getting ready"
-            Phase.RECOVERING -> "Restoring activity"
-            Phase.BLOCKED -> "Ask the operator for help"
+            Phase.WAKING,Phase.PREPARING -> "Getting\nready"
+            Phase.RECOVERING -> "Restoring\nactivity"
+            Phase.BLOCKED -> "Ask the\noperator\nfor help"
             else -> null
         }
     }

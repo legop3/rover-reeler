@@ -68,16 +68,33 @@ class MediaAccess : AccessibilityService() {
             phonePresentation=null
             return false
         }
-        phonePresentation?.let { if(it.text.toString()!=message)it.text=message;return true }
+        phonePresentation?.let {
+            if(it.text.toString()!=message){
+                it.maxLines=message.count { ch->ch=='\n' }+1
+                it.text=message
+            }
+            return true
+        }
         val view=TextView(this).apply {
             text=message
             gravity=Gravity.CENTER
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.BLACK)
             setTypeface(Typeface.DEFAULT,Typeface.BOLD)
-            val padding=(24*resources.displayMetrics.density).toInt()
+            val padding=(8*resources.displayMetrics.density).toInt()
             setPadding(padding,padding,padding,padding)
-            setAutoSizeTextTypeUniformWithConfiguration(24,96,2,TypedValue.COMPLEX_UNIT_SP)
+            includeFontPadding=false
+            maxLines=message.count { it=='\n' }+1
+            // The actual window, not a normal UI font-size cap, sets the
+            // upper bound. TextView fits the largest size without adding
+            // lines beyond the intentional breaks or clipping the message.
+            addOnLayoutChangeListener { _,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom ->
+                val width=right-left
+                val height=bottom-top
+                if(width>0&&height>0&&(width!=oldRight-oldLeft||height!=oldBottom-oldTop)){
+                    setAutoSizeTextTypeUniformWithConfiguration(1,maxOf(2,width,height),1,TypedValue.COMPLEX_UNIT_PX)
+                }
+            }
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
