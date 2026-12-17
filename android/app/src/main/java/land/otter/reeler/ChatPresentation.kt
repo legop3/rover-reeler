@@ -30,11 +30,15 @@ internal object ChatPresentation {
         status+"\n"+(if(profile.packageId.isNotBlank())controls(profile)+"\n" else "")+
         modes(prefix,activities,profile.id)+"\n"+
         "$prefix status - availability and battery\n$prefix stats - station usage\n$prefix help - this guide"
-    fun selected(title:String,maintenance:Boolean,awake:Boolean,ready:Boolean,alreadySelected:Boolean,blocker:String?):String=when{
+    fun readyMessage(title:String,activeControls:Int):String = if(activeControls==3)
+        "$title is ready. Drive up and use the physical buttons."
+        else "$title is open, but only $activeControls/3 physical controls are active. The operator may need to check the controller."
+    fun selected(title:String,maintenance:Boolean,awake:Boolean,ready:Boolean,alreadySelected:Boolean,blocker:String?,activeControls:Int=3):String=when{
         maintenance -> "$title selected, but the station is paused for maintenance. Ask the operator to press Resume appliance in Reeler. Chat cannot resume maintenance."
         blocker!=null -> "$title selected, but unavailable: $blocker"
         !awake -> "$title selected. The phone is asleep; drive up and press a physical button to wake it."
-        alreadySelected&&ready -> "$title is already open and ready. Drive up and use the physical buttons."
+        alreadySelected&&ready&&activeControls==3 -> "$title is already open and ready. Drive up and use the physical buttons."
+        alreadySelected&&ready -> readyMessage(title,activeControls)
         alreadySelected -> "$title is selected; the station is preparing the activity."
         else -> "Switching to $title. I will announce when it is ready."
     }

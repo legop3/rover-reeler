@@ -18,6 +18,8 @@ class ChatPresentationTest {
         assertTrue(ChatPresentation.selected("Arcade",true,true,false,true,null).contains("Resume appliance"))
         assertTrue(ChatPresentation.selected("Arcade",false,false,false,false,null).contains("physical button"))
         assertTrue(ChatPresentation.selected("Arcade",false,true,true,true,null).contains("already open and ready"))
+        assertTrue(ChatPresentation.selected("Arcade",false,true,true,true,null,0).contains("0/3 physical controls"))
+        assertFalse(ChatPresentation.readyMessage("Arcade",0).contains("Drive up"))
         assertTrue(ChatPresentation.selected("Arcade",false,true,false,false,null).contains("announce when"))
     }
     @Test fun unavailableActivitiesAreExplicit() {

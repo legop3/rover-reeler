@@ -113,21 +113,23 @@ class Station(
         else -> availabilityReason(mode())
     }
     fun modes()=ChatPresentation.modes(config().command,activities(),mode().id)
+    private fun activeControls()=config().bindings.values.count { captures[it.device]?.ready==true }
     fun chatStatus():String {
         val m=mode()
         val state=when {
-            maintenance -> "Paused for maintenance. Operator must press Resume appliance."
+            maintenance -> "Paused for maintenance. Operator must press Resume appliance."+ (lastFailure?.let { " Last problem: $it" } ?: "")
             blocker()!=null -> "Unavailable: ${blocker()}"
             !power.isInteractive -> "Asleep. Press a physical button to wake."
-            ready -> "Ready. Use the physical buttons."
+            ready && activeControls()==3 -> "Ready. Use the physical buttons."
+            ready -> "App ready, but not all physical controls are active."
             else -> status
         }
-        val controls=config().bindings.values.count { captures[it.device]?.ready==true }
-        return "${m.title}: $state ($controls/3 physical controls connected)"
+        return "${m.title}: $state (${activeControls()}/3 physical controls active)"
     }
     fun chatHelp()=ChatPresentation.help(config().command,mode(),chatStatus(),activities())
-    private fun finishChatRequest(message:String) {
-        if(chatRequested==mode().id){chatRequested=null;announce(message)}
+    private fun finishChatRequest(message:String):Boolean {
+        if(chatRequested!=mode().id)return false
+        chatRequested=null;announce(message);return true
     }
     fun title() = mode().title
     fun saveProfile(profile: ActivityProfile,previousId: String) {
@@ -154,7 +156,7 @@ class Station(
     }
     private fun prepare(profile:ActivityProfile,service:MediaAccess,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation =
         ActivityStartup({power.isInteractive},{root.screen(true)},root::launch,service::probe,
-            { p,steps,guard->service.runSequence(p,steps,root,guard) },::now,{Thread.sleep(it)})
+            { p,steps,guard->service.runSequence(p,steps,root,guard,waitForStartupTargets=true) },::now,{Thread.sleep(it)})
             .prepare(profile,needsStartup,explicitTest,allowed)
     fun setup(id: String, operation: String) {
         check(maintenance && rootOk()) { "Enter maintenance and grant root first" }
@@ -369,12 +371,13 @@ class Station(
         val already=config().activity==id
         if(!already){
             persist(config().copy(activity=id));cancel();lastFailure=null
+            wakeForPreparation=!maintenance&&power.isInteractive
             status=if(maintenance)"Paused for maintenance" else "Preparing ${next.title}"
         }
         val blocked=if(maintenance)null else blocker()
         if(publicRequest && !maintenance && blocked==null && (!already||!ready||!power.isInteractive))chatRequested=id
         changed()
-        return ChatPresentation.selected(next.title,maintenance,power.isInteractive,ready,already,blocked)
+        return ChatPresentation.selected(next.title,maintenance,power.isInteractive,ready,already,blocked,activeControls())
     }
     fun learn(control: Control, id: String) {
         check(rootOk() && maintenance) { "Enter maintenance before learning controls" }
@@ -503,9 +506,9 @@ class Station(
     }
     fun problems(): List<String> =
         config().bindings.values.filter { it.device in missingReported }.map { "Controller disconnected: ${it.name}" }.distinct() + listOfNotNull(lastFailure)
-    private fun failure(message: String) {
+    private fun failure(message: String,alert:Boolean=true) {
         status = message
-        if (lastFailure != message) { lastFailure = message; event(message, true) }
+        if (lastFailure != message) { lastFailure = message; event(message, alert) }
         changed()
     }
     private fun <T> workerJob(work: (() -> Boolean) -> T,failed:(Throwable)->T,complete:(T)->Unit) {
@@ -593,18 +596,18 @@ class Station(
             ready=result.ready;status=result.result.message
             if(ready){
                 startupPending=false;wakeForPreparation=false;lastFailure=null;retries=0
-                finishChatRequest("${m.title} is ready. Drive up and use the physical buttons.")
+                finishChatRequest(ChatPresentation.readyMessage(m.title,activeControls()))
             }else if(result.retryable){
                 startupPending=true;lastLaunch=now();retries++
                 if(retries>=3){
                     val reason=result.result.message
-                    finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
-                    pause("Activity startup failed");failure(reason)
+                    val announced=finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
+                    pause("Activity startup failed");failure(reason,alert=!announced)
                 }
             }else{
                 val reason=result.result.message
-                finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
-                pause("Activity startup failed");failure(reason)
+                val announced=finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
+                pause("Activity startup failed");failure(reason,alert=!announced)
             }
         }
     }

@@ -367,10 +367,34 @@ class MediaAccess : AccessibilityService() {
         if(!allowed())return false
         return dispatchTouch(ScreenGesture(points[0],points[1],points[2],points[3],s.duration,s.kind==StepKind.SWIPE),allowed)
     }
-    fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean): MediaResult {
+    /** Startup screens can load asynchronously. Wait for a semantic target,
+     * but never retry a click that might already have been executed. */
+    private fun awaitStartupTarget(profile:ActivityProfile,target:String,allowed:()->Boolean):Boolean {
+        val deadline=android.os.SystemClock.elapsedRealtime()+3000L
+        while(allowed()){
+            val found=onMain {
+                val page=inspect(profile)
+                when {
+                    page.surface==Surface.BLOCKED -> -1
+                    page.surface in setOf(Surface.READY,Surface.HOME) && resolve(page,target)!=null -> 1
+                    else -> 0
+                }
+            }
+            if(found!=0)return found==1
+            if(android.os.SystemClock.elapsedRealtime()>=deadline)return false
+            Thread.sleep(150)
+        }
+        return false
+    }
+    fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean,waitForStartupTargets:Boolean=false): MediaResult {
         var dispatched=false
         for((index,s) in steps.withIndex()) {
             if(!allowed()) return MediaResult(Surface.UNKNOWN,"Action cancelled",dispatched)
+            if(waitForStartupTargets && s.kind==StepKind.CLICK && !awaitStartupTarget(profile,s.target,allowed)) {
+                val state=probe(profile)
+                val label=runCatching { ElementSelector.decode(s.target)?.label() }.getOrNull() ?: s.target
+                return MediaResult(state.surface,"Startup step ${index+1}: element '${label.take(100)}' not available. ${state.message}",dispatched)
+            }
             if(!step(profile,s,root,allowed)) {
                 val state=probe(profile)
                 return MediaResult(state.surface,"Action stopped: ${state.message}. Check configured target or gesture.",dispatched)
