@@ -162,8 +162,8 @@ internal class Station(
         val t=now();val c=config()
         val remote=remoteViewing(t)
         val presentation=if(updateSuspended||!controllerEnabled()||keyguard.isKeyguardLocked)null else
-            cycle.presentation(t,c.idleSeconds*1000L,power.isInteractive,displayHeld(t)||pending!=null,remote)
-        return PhoneOverlay(maintenance,presentation,c.nickname,mode().title,c.command)
+            cycle.presentation(t,c.idleSeconds*1000L,power.isInteractive,displayHeld(t)||pending!=null,remote,c.command)
+        return PhoneOverlay(maintenance,presentation)
     }
     fun saveProfile(profile: ActivityProfile,previousId: String) {
         check(maintenance && !setupBusy()) { "Enter maintenance and finish the current setup operation first" }

@@ -62,17 +62,20 @@ internal class DisplayCycle {
         sleepEligible(awake,held)&&now-lastInteraction>=idle
     /** The countdown is a projection of the real idle deadline, never a timer
      * that can independently turn off or wake the screen. */
-    fun presentation(now:Long,idle:Long,awake:Boolean,held:Boolean,remote:Boolean):PhonePresentation? {
+    fun presentation(now:Long,idle:Long,awake:Boolean,held:Boolean,remote:Boolean,command:String):String? {
         if(!awake||remote||phase==Phase.MAINTENANCE||phase==Phase.ASLEEP)return null
-        if(phase==Phase.SLEEPING)return PhonePresentation("Going to sleep","Press any physical button to wake")
+        if(phase==Phase.SLEEPING)return "Press a button to wake"
         if(sleepEligible(awake,held)&&phase!=Phase.PREPARING){
             val remaining=((idle-(now-lastInteraction)).coerceAtLeast(0)+999)/1000
-            if(remaining<=8)return PhonePresentation("Sleeping in ${remaining.coerceAtLeast(1)}s","Press a physical button to keep playing")
+            if(remaining<=8)return "Sleeping in\n${remaining.coerceAtLeast(1)}s"
+            // Give the chat instruction its own readable screen, before the
+            // countdown. Both derive from the same deadline.
+            if(phase==Phase.READY&&remaining<=12)return "Chat:\n$command help"
         }
         return when(phase){
-            Phase.WAKING,Phase.PREPARING -> PhonePresentation("Getting ready","Wait until this message disappears, then use the physical buttons")
-            Phase.RECOVERING -> PhonePresentation("Restoring activity","Reeler is trying to get the activity ready")
-            Phase.BLOCKED -> PhonePresentation("Activity needs attention","Ask the station operator for help")
+            Phase.WAKING,Phase.PREPARING -> "Getting ready"
+            Phase.RECOVERING -> "Restoring activity"
+            Phase.BLOCKED -> "Ask the operator for help"
             else -> null
         }
     }
@@ -90,5 +93,4 @@ internal class DisplayCycle {
     }
 }
 
-internal data class PhonePresentation(val heading:String,val detail:String)
-internal data class PhoneOverlay(val maintenance:Boolean,val presentation:PhonePresentation?,val nickname:String,val activity:String,val command:String)
+internal data class PhoneOverlay(val maintenance:Boolean,val message:String?)

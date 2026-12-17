@@ -47,6 +47,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
     private val updater=AppUpdater(context,root,::enqueue,::publish,{config.autoUpdate},
         ::updateBlocker,::suspendForUpdate,station::resumeAfterUpdateFailure,::log)
     private var lastOverlay:PhoneOverlay?=null
+    private var lastOverlayAccess:MediaAccess?=null
     @Volatile private var snapshot = "{}"
     @Volatile private var closed = false
 
@@ -231,7 +232,8 @@ class ApplianceCore internal constructor(private val context: Context, private v
 
     private fun updateOverlay() {
         val next=if(rootOk&&root.alive&&config.overlay&&Settings.canDrawOverlays(context)&&!updater.installing)station.phoneOverlay() else null
-        if(next!=lastOverlay){lastOverlay=next;overlayChanged(next)}
+        val access=MediaAccess.connected
+        if(next!=lastOverlay||access!==lastOverlayAccess){lastOverlay=next;lastOverlayAccess=access;overlayChanged(next)}
     }
     private fun poll() {
         if(rootOk && !root.alive) { rootOk=false; rootStatus="Root session disconnected; check root to reconnect"; log(rootStatus); mrr.configure(config,false); updateOverlay() }

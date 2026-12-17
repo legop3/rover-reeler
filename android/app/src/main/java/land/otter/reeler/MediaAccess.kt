@@ -8,6 +8,10 @@ import org.json.JSONObject
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.os.Build
+import android.util.TypedValue
+import android.util.Log
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -42,8 +46,53 @@ class MediaAccess : AccessibilityService() {
     override fun onServiceConnected() { super.onServiceConnected(); connected = this }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { /* Inspect the current tree at selection and execution time. */ }
     override fun onInterrupt() {}
-    override fun onUnbind(intent:android.content.Intent?):Boolean { if(connected===this)connected=null;return super.onUnbind(intent) }
-    override fun onDestroy() { if (connected === this) connected = null; super.onDestroy() }
+    override fun onUnbind(intent:android.content.Intent?):Boolean {
+        showPhonePresentation(null)
+        if(connected===this)connected=null
+        return super.onUnbind(intent)
+    }
+    override fun onDestroy() {
+        showPhonePresentation(null)
+        if(connected===this)connected=null
+        super.onDestroy()
+    }
+    private var phonePresentation:TextView?=null
+    /** A trusted accessibility overlay permits touch-through even when fully
+     * opaque on Android 12+. Unlike an activity, it does not replace the
+     * foreground app or its accessibility tree. No extra service or timers. */
+    internal fun showPhonePresentation(message:String?):Boolean {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        val wm=getSystemService(WindowManager::class.java)
+        if(message==null){
+            phonePresentation?.let { runCatching { wm.removeViewImmediate(it) } }
+            phonePresentation=null
+            return false
+        }
+        phonePresentation?.let { if(it.text.toString()!=message)it.text=message;return true }
+        val view=TextView(this).apply {
+            text=message
+            gravity=Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.BLACK)
+            setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+            val padding=(24*resources.displayMetrics.density).toInt()
+            setPadding(padding,padding,padding,padding)
+            setAutoSizeTextTypeUniformWithConfiguration(24,96,2,TypedValue.COMPLEX_UNIT_SP)
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+        val params=WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.OPAQUE).apply {
+            gravity=Gravity.CENTER
+            layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
+        }
+        return try { wm.addView(view,params);phonePresentation=view;true }
+        catch(e:Exception){Log.e("Reeler","Could not show full-screen appliance presentation",e);false}
+    }
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
         val task = FutureTask(block); main.post(task)

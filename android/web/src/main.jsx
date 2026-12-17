@@ -162,7 +162,7 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
       </Card>
       <Card title="Onscreen controls">
         <Check label="Show appliance status and floating maintenance / resume button" checked={draft.overlay} onChange={v => edit('overlay', v)} />
-        <Muted>Shows sleep countdowns, activity preparation, and MRR chat instructions on the phone. Hidden during normal activity use and remote screen operation.</Muted>
+        <Muted>Shows large, full-screen messages for sleep, activity preparation and MRR chat instructions. Hidden during normal activity use and remote screen operation.</Muted>
         <Muted>{s?.overlayAvailable ? 'Overlay permission granted.' : 'Overlay permission unavailable. Check root.'}</Muted>
       </Card>
     </fieldset>
