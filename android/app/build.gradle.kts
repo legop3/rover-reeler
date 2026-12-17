@@ -23,6 +23,14 @@ val buildWeb by tasks.registering(Exec::class) {
     }
 }
 
+val screenAssets = layout.buildDirectory.dir("generated/reelerScreenAssets")
+val buildScreenServer by tasks.registering(Exec::class) {
+    val script=project.file("../scripts/fetch-screen-server.sh")
+    inputs.file(script)
+    inputs.file(project.file("../third-party/scrcpy-LICENSE"))
+    outputs.dir(screenAssets)
+    commandLine("bash",script.absolutePath,screenAssets.get().asFile.absolutePath)
+}
 val nativeInput = layout.buildDirectory.dir("generated/reelerNativeInput")
 val inputNdkVersion = "27.2.12479018"
 val sdkLocation = androidComponents.sdkComponents.sdkDirectory
@@ -43,6 +51,7 @@ android {
     sourceSets.getByName("main").jniLibs.srcDir(nativeInput)
     packaging.jniLibs.useLegacyPackaging = true
     sourceSets.getByName("main").assets.srcDir(webAssets)
+    sourceSets.getByName("main").assets.srcDir(screenAssets)
     namespace = "land.otter.reeler"
     compileSdk = 35
     defaultConfig {
@@ -74,7 +83,7 @@ android {
         )
     }
 }
-tasks.named("preBuild") { dependsOn(buildWeb, buildInput) }
+tasks.named("preBuild") { dependsOn(buildWeb, buildInput, buildScreenServer) }
 
 dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")

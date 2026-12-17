@@ -50,10 +50,11 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                     "/api/desktop" -> response(Response.Status.OK, "application/json", core.desktop(body,
                         (host=="127.0.0.1:$PORT" || host=="localhost:$PORT") && session.headers["user-agent"].orEmpty().contains("RoverReelerLocal")))
                     "/api/video" -> {
-                        val stream=core.openVideo()
+                        val stream=core.openVideo(JSONObject(body).optBoolean("fallback",false))
                         newChunkedResponse(Response.Status.OK,"video/h264",stream).apply {
                             addHeader("Cache-Control","no-store")
                             addHeader("X-Reeler-Stream",stream.token.toString())
+                            addHeader("X-Reeler-Video-Format",stream.format)
                             addHeader("X-Content-Type-Options","nosniff")
                         }
                     }

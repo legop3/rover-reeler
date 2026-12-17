@@ -20,7 +20,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
       apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
-  let saves = 0, checks = 0, captures=0, taught=0, launches=0, burstVideo=null;
+  let saves = 0, checks = 0, captures=0, taught=0, launches=0, inspected=0, burstVideo=null;
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -36,12 +36,24 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       if(req.url==='/api/video'){
         res.setHeader('Content-Type','video/h264');
         res.setHeader('X-Reeler-Stream',String(++captures));
+        res.setHeader('X-Reeler-Video-Format','scrcpy');
         // Real H.264 access units, delivered continuously at their encoded rate.
         let index=0;
+        const packet=(bytes,pts,config=false,key=false)=>{
+          const header=Buffer.alloc(12);
+          header.writeBigUInt64BE(config?1n<<63n:BigInt(pts)|(key?1n<<62n:0n),0);
+          header.writeUInt32BE(bytes.length,8);
+          const data=Buffer.concat([header,bytes]);
+          res.write(data.subarray(0,7));res.write(data.subarray(7));
+        };
         const tick=()=>{
-          const frame=frames[index++%frames.length];
-          const cut=Math.min(frame.length,19);
-          res.write(frame.subarray(0,cut));res.write(frame.subarray(cut));
+          const frame=frames[index%frames.length],pts=index*66667;
+          if(index%frames.length===0){
+            const offset=frame.indexOf(Buffer.from('00000165','hex'));
+            if(offset>0){packet(frame.subarray(0,offset),0,true);packet(frame.subarray(offset),pts,false,true);}
+            else packet(frame,pts,false,true);
+          }else packet(frame,pts);
+          index++;
         };
         res.flushHeaders();tick();
         const timer=setInterval(tick,67);
@@ -56,6 +68,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         if(data.operation==='openApp'){
           assert.equal(data.packageId,'org.example.arcade'); launches++; value={message:'App opened'};
         } else if(data.operation==='inspectElements'){
+          inspected++;
           assert.equal(data.packageId,'org.example.arcade');assert.ok(data.stream>0 && data.stream<=captures);
           const target='ui:'+JSON.stringify({id:'org.example.arcade:id/play',description:'Play',role:'android.widget.Button'});
           value={message:'Choose the element to record',elements:[{target,label:'Play',id:'org.example.arcade:id/play',role:'Button',description:'Play',x:0.3,y:0.3,width:0.4,height:0.4,count:1}]};
@@ -164,8 +177,11 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         && v.currentTime>previous.time+0.2 && v.buffered.end(v.buffered.length-1)-v.currentTime<0.6;
     },beforeBurst,{timeout:5000});
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
+    await page.locator('video[aria-label="Live phone screen"][aria-disabled="false"]').waitFor();
+    const selectedStream=await preview.getAttribute('data-stream');
     await preview.click();
-    await page.getByRole('group',{name:'Detected elements'}).getByText('Play',{exact:true}).waitFor();
+    try{await page.getByRole('group',{name:'Detected elements'}).getByText('Play',{exact:true}).waitFor({timeout:5000});}
+    catch(e){throw Error('Element picker failed: inspections='+inspected+', stream before='+selectedStream+', now='+await preview.getAttribute('data-stream')+'; '+(await page.locator('body').innerText()).slice(-2500)+'; JS: '+errors.join('; '),{cause:e});}
     assert.equal(taught,0,'Element selection must not send a coordinate tap');
     await page.getByRole('button',{name:'Add selected element'}).click();
     await page.getByText('1. Click Play',{exact:true}).waitFor();

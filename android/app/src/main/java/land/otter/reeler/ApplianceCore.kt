@@ -107,9 +107,9 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }.get(8, TimeUnit.SECONDS)
     }
 
-    fun openVideo():RootAccess.VideoStream = executor.submit<RootAccess.VideoStream> {
+    fun openVideo(fallback:Boolean=false):RootAccess.VideoStream = executor.submit<RootAccess.VideoStream> {
         check(configError==null) { "Configuration needs recovery" }
-        station.openVideo()
+        station.openVideo(fallback)
     }.get(5,TimeUnit.SECONDS)
     fun desktop(raw:String,localEditor:Boolean=false):String {
         val j=JSONObject(raw).put("localEditor",localEditor)

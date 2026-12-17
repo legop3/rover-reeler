@@ -13,6 +13,9 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <stddef.h>
 #include <time.h>
 #include <ctype.h>
 #include <limits.h>
@@ -253,7 +256,7 @@ static void pump_video(void) {
     if(count>0) emit_binary('V',video_token,buffer,(size_t)count);
     else if(count==0 || (errno!=EINTR && errno!=EAGAIN)) stop_video(1);
 }
-static int start_video(unsigned token,const char *width,const char *height) {
+static int start_legacy_video(unsigned token,const char *width,const char *height) {
     if(!token || !integer(width,16,1920) || !integer(height,16,1920)) return 2;
     stop_video(1);
     char size[32];
@@ -283,6 +286,66 @@ static int start_video(unsigned token,const char *width,const char *height) {
     video_fd=fd[0]; video_pid=pid; video_token=token;
     return 0;
 }
+// scrcpy is a version-pinned interactive capture server. Connect locally
+// from the existing root broker; no adb daemon, LAN socket or second su.
+static int start_interactive_video(unsigned token,const char *jar) {
+    uint32_t scid;
+    int random_fd=open("/dev/urandom",O_RDONLY|O_CLOEXEC);
+    if(random_fd<0)return 1;
+    ssize_t got=read(random_fd,&scid,sizeof(scid));
+    close(random_fd);
+    if(got!=(ssize_t)sizeof(scid))return 1;
+    scid&=UINT32_C(0x7fffffff);
+    char scid_arg[32];
+    snprintf(scid_arg,sizeof(scid_arg),"scid=%08x",scid);
+    struct sockaddr_un addr={0};
+    addr.sun_family=AF_UNIX;
+    int name_len=snprintf(addr.sun_path+1,sizeof(addr.sun_path)-1,"scrcpy_%08x",scid);
+    if(name_len<=0 || (size_t)name_len>=sizeof(addr.sun_path)-1)return 1;
+    socklen_t addrlen=(socklen_t)(offsetof(struct sockaddr_un,sun_path)+1+name_len);
+    pid_t parent=getpid(),pid=fork();
+    if(pid<0)return 1;
+    if(pid==0){
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || getppid()!=parent)_exit(126);
+        int null=open("/dev/null",O_RDWR);
+        if(null<0)_exit(126);
+        dup2(null,0);dup2(null,1);dup2(null,2);if(null>2)close(null);
+        if(setenv("CLASSPATH",jar,1))_exit(126);
+        char *args[]={"/system/bin/app_process","/","com.genymobile.scrcpy.Server","3.3.4",
+            scid_arg,"log_level=warn","tunnel_forward=true","video=true","audio=false","control=false",
+            "cleanup=false","send_device_meta=false","send_dummy_byte=false","send_codec_meta=false",
+            "send_frame_meta=true","video_codec=h264","max_size=960","max_fps=30",
+            "video_bit_rate=2000000","video_codec_options=i-frame-interval=1",NULL};
+        execv(args[0],args);_exit(127);
+    }
+    int fd=-1;
+    for(int attempt=0;attempt<100;attempt++){
+        if(waitpid(pid,NULL,WNOHANG)==pid)return 1;
+        fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+        if(fd<0)break;
+        if(connect(fd,(struct sockaddr *)&addr,addrlen)==0)break;
+        close(fd);fd=-1;
+        struct timespec pause={0,25000000};nanosleep(&pause,NULL);
+    }
+    if(fd<0){kill(pid,SIGKILL);while(waitpid(pid,NULL,0)<0&&errno==EINTR){}return 1;}
+    int flags=fcntl(fd,F_GETFL,0);
+    if(flags>=0)fcntl(fd,F_SETFL,flags|O_NONBLOCK);
+    video_fd=fd;video_pid=pid;video_token=token;
+    return 0;
+}
+static int start_video(unsigned req,unsigned token,const char *width,const char *height,const char *jar) {
+    if(!token || !integer(width,16,1920) || !integer(height,16,1920))return 2;
+    stop_video(1);
+    // The only executable asset accepted here is Reeler's bundled server.
+    if(jar[0] && strcmp(jar,"legacy")!=0 && !strncmp(jar,"/data/",6) &&
+        strstr(jar,"/land.otter.reeler/files/scrcpy-server-v3.3.4.jar") &&
+        access(jar,R_OK)==0 && start_interactive_video(token,jar)==0){
+        printf("D %u scrcpy\n",req);return 0;
+    }
+    int result=start_legacy_video(token,width,height);
+    if(result==0)printf("D %u raw\n",req);
+    return result;
+}
 static void command(char *line) {
     unsigned req=0, token=0;
     char op[32]={0}, a[256]={0}, b[256]={0};
@@ -308,8 +371,8 @@ static void command(char *line) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-n","land.otter.reeler/.MainActivity",NULL};
         result=run(req,args);
     } else if (!strcmp(op,"video") && fields==4 && sscanf(a,"%u",&token)==1) {
-        char height[16]={0};
-        if(sscanf(line,"%*u %*s %*s %*s %15s",height)==1) result=start_video(token,b,height);
+        char height[16]={0},jar[256]={0};
+        if(sscanf(line,"%*u %*s %*s %*s %15s %255s",height,jar)>=1) result=start_video(req,token,b,height,jar);
     } else if (!strcmp(op,"stopvideo") && fields==3 && sscanf(a,"%u",&token)==1) {
         if(token==video_token) stop_video(1);
         result=0;

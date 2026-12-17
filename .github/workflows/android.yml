@@ -83,6 +83,8 @@ jobs:
             unzip -l "$apk" | grep -F 'assets/web/index.html'
             unzip -l "$apk" | grep -F 'assets/web/app.js'
             unzip -l "$apk" | grep -F 'assets/web/style.css'
+            unzip -l "$apk" | grep -F 'assets/screen/scrcpy-server.jar'
+            unzip -l "$apk" | grep -F 'assets/screen/LICENSE'
             unzip -l "$apk" | grep -F 'lib/arm64-v8a/libreeler_input.so'
             unzip -l "$apk" | grep -F 'lib/x86_64/libreeler_input.so'
           done

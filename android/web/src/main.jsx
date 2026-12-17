@@ -6,6 +6,7 @@ import { themeGapClass } from '@mrr/themes/layout.js';
 import { api } from './api.js';
 import JMuxer from 'jmuxer';
 import { maintainLiveEdge } from './live-video.js';
+import { screenMuxer } from './screen-packets.js';
 import './style.css';
 
 const Button = ({ children, ...props }) => <button type="button" className="button-dark px-3 py-2 disabled:opacity-50" {...props}>{children}</button>;
@@ -185,7 +186,7 @@ function stepName(step) {
 function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyChange,limitReached=false}) {
   const [working,setWorking]=useState(false),[message,setMessage]=useState('');
   const localWebView=navigator.userAgent.includes('RoverReelerLocal');
-  const [started,setStarted]=useState(!localWebView),[stream,setStream]=useState(0),[videoStatus,setVideoStatus]=useState('Connecting');
+  const [started,setStarted]=useState(!localWebView),[stream,setStream]=useState(0),[videoStatus,setVideoStatus]=useState('Connecting'),[previewReady,setPreviewReady]=useState(false);
   const [visible,setVisible]=useState(!document.hidden);
   const video=useRef(null),pointer=useRef(null),manual=useRef(false),alive=useRef(false);
   const [text,setText]=useState(''),[key,setKey]=useState(66),[recordMode,setRecordMode]=useState('element');
@@ -197,10 +198,10 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
   useEffect(()=>{const update=()=>setVisible(!document.hidden);document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);},[]);
   useEffect(()=>{
     if(!enabled||!started||!visible)return;
-    let live=true,controller,muxer,retry,catchup;
+    let live=true,controller,muxer,retry,catchup,startupTimer,packetFailures=0;
     const cleanup=()=>{
-      clearInterval(catchup);controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
-      if(live)setStream(0);
+      clearInterval(catchup);clearTimeout(startupTimer);controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
+      if(live){setStream(0);setPreviewReady(false);}
     };
     async function connect(){
       cleanup();
@@ -211,7 +212,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       if(!source||!source.isTypeSupported('video/mp4; codecs="avc1.42E01E"')){setVideoStatus('This browser cannot decode H.264 video');return;}
       controller=new AbortController();
       const signal=controller.signal;
-      let decoderError='';
+      let decoderError='',format='raw',receivedFrames=false;
       try{
         // The first IDR and MP4 initialization segment must not reach JMuxer
         // before sourceopen; otherwise it can discard the initialization segment.
@@ -225,33 +226,43 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
             onError:error=>{decoderError='Video decoder: '+(error?.name||'buffer error');controller.abort();}});
         });
         if(!live||signal.aborted)return;
-        const response=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json','X-Reeler-Request':'1'},body:'{}',signal:controller.signal});
+        const response=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json','X-Reeler-Request':'1'},body:JSON.stringify({fallback:packetFailures>=2}),signal:controller.signal});
         if(!response.ok){const error=await response.json();throw Error(error.error||'Video unavailable');}
         const token=Number(response.headers.get('X-Reeler-Stream'));
         if(!token||!response.body)throw Error('Invalid video stream');
         if(!live)return;
+        format=response.headers.get('X-Reeler-Video-Format')||'raw';
         setStream(token);
         setVideoStatus('Waiting for video');
+        const packets=format==='scrcpy'?screenMuxer(data=>muxer.feed(data)):null;
+        startupTimer=setTimeout(()=>{if(!receivedFrames){decoderError='Screen encoder produced no playable video';controller.abort();}},6000);
         // Live display, not VOD: do not preserve an accumulating playout queue.
-        catchup=setInterval(()=>{if(live)maintainLiveEdge(node);},100);
+        catchup=setInterval(()=>{if(live){
+          maintainLiveEdge(node);
+          if(!receivedFrames&&node.readyState>=2&&node.videoWidth>0){receivedFrames=true;setPreviewReady(true);clearTimeout(startupTimer);}
+        }},100);
         const reader=response.body.getReader();
         try{
           while(live){
             const {done,value}=await reader.read();
             if(done)break;
-            if(value?.length)muxer.feed({video:value});
+            if(value?.length){if(packets)packets.push(value);else muxer.feed({video:value});}
           }
         }finally{reader.releaseLock();}
         if(live)throw Error('Video disconnected');
       }catch(e){
-        if(live)setVideoStatus(decoderError||(e.name==='AbortError'?'Reconnecting video':e.message));
+        if(live){
+          if(format==='scrcpy'&&!receivedFrames)packetFailures++;
+          else if(receivedFrames)packetFailures=0;
+          setVideoStatus(decoderError||(e.name==='AbortError'?'Reconnecting video':e.message));
+        }
       }finally{
         cleanup();
-        if(live)retry=setTimeout(connect,1000);
+        if(live)retry=setTimeout(connect,receivedFrames?250:1000);
       }
     }
     connect();
-    return()=>{live=false;clearTimeout(retry);cleanup();setStream(0);};
+    return()=>{live=false;clearTimeout(retry);cleanup();setStream(0);setPreviewReady(false);};
   },[enabled,started,visible]);
   async function operation(body,after){
     if(!enabled||manual.current)return;
@@ -271,7 +282,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       y:Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height))};
   }
   function down(e){
-    if(!enabled||manual.current||!stream||!video.current?.videoWidth||limitReached||e.button!==0)return;
+    if(!enabled||manual.current||!stream||!previewReady||!video.current?.videoWidth||limitReached||e.button!==0){if(!previewReady)setMessage('Wait for the live screen to reconnect.');return;}
     e.preventDefault();
     pointer.current={...point(e),time:performance.now(),id:e.pointerId,stream,teaching};
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -322,9 +333,9 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
     {limitReached&&<Muted>Five steps recorded. Remove a step or choose another action.</Muted>}
     {enabled&&started&&<div className="flex justify-center">
       <div className="relative inline-flex max-w-full">
-      <video ref={video} aria-label="Live phone screen" autoPlay muted playsInline
+      <video ref={video} aria-label="Live phone screen" data-stream={stream} aria-disabled={!previewReady||working||limitReached} autoPlay muted playsInline
         className="max-w-full max-h-[72vh] w-auto h-auto touch-none select-none cursor-crosshair"
-        onPlaying={()=>setVideoStatus('Live video')} onWaiting={()=>setVideoStatus('Buffering video')}
+        onPlaying={()=>setVideoStatus('Live video')} onWaiting={()=>setVideoStatus('Waiting for next frame')}
         onPointerDown={down} onPointerUp={up} onPointerCancel={()=>{pointer.current=null;}}/>
       {elements.length>0&&<svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
         {elements.map((el,i)=><rect key={el.target} x={el.x*1000} y={el.y*1000} width={el.width*1000} height={el.height*1000} fill={i===chosen?"#22c55e33":"none"} stroke={i===chosen?"#22c55e":"#ffffff88"} strokeWidth={i===chosen?4:1} vectorEffect="non-scaling-stroke"/>)}

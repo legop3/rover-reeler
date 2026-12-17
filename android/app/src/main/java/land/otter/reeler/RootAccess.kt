@@ -25,6 +25,31 @@ class RootAccess(private val context: Context) : AutoCloseable {
     private val requests = ConcurrentHashMap<Int, Request>()
     private val listeners = ConcurrentHashMap<Int, Listener>()
     private val videos = ConcurrentHashMap<Int, VideoStream>()
+    private val screenServer:File by lazy {
+        val target=File(context.filesDir,"scrcpy-server-v3.3.4.jar")
+        val expected="8588238c9a5a00aa542906b6ec7e6d5541d9ffb9b5d0f6e1bc0e365e2303079e"
+        fun valid(file:File):Boolean {
+            if(!file.isFile)return false
+            val hash=java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input->
+                val buffer=ByteArray(8192)
+                while(true){val n=input.read(buffer);if(n<0)break;hash.update(buffer,0,n)}
+            }
+            return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==expected
+        }
+        if(!valid(target)){
+            val temp=File.createTempFile("screen-",".jar",context.filesDir)
+            try {
+                context.assets.open("screen/scrcpy-server.jar").use { input->temp.outputStream().use { input.copyTo(it) } }
+                check(valid(temp)) { "Screen encoder asset failed verification" }
+                check(temp.setReadOnly()) { "Could not protect screen encoder asset" }
+                if(target.exists())check(target.delete())
+                check(temp.renameTo(target)) { "Could not install screen encoder asset" }
+            } finally { temp.delete() }
+        }
+        check(target.setReadOnly()) { "Could not protect screen encoder asset" }
+        target
+    }
     // Never let a slow HTTP client block the broker reader. On overflow
     // terminate the whole stream instead of dropping arbitrary H.264 bytes.
     class VideoStream(val token:Int,val width:Int,val height:Int,private val stop:()->Unit):InputStream() {
@@ -33,6 +58,8 @@ class RootAccess(private val context: Context) : AutoCloseable {
         private val ended=AtomicBoolean(false)
         private var current=ByteArray(0)
         private var offset=0
+        @Volatile var format="raw"
+            internal set
         val active get()=!ended.get()
         fun offer(bytes:ByteArray) {
             if(!active)return
@@ -57,7 +84,7 @@ class RootAccess(private val context: Context) : AutoCloseable {
             return n
         }
     }
-    fun startVideo(width:Int,height:Int):VideoStream {
+    fun startVideo(width:Int,height:Int,fallback:Boolean=false):VideoStream {
         val token=sequence.incrementAndGet()
         videos.values.toList().forEach { it.close() }
         val video=VideoStream(token,width,height) {
@@ -71,12 +98,14 @@ class RootAccess(private val context: Context) : AutoCloseable {
         try {
             val scale=minOf(1.0,960.0/maxOf(width,height))
             fun even(n:Int)=((n*scale).toInt()/2*2).coerceAtLeast(16)
-            val (id,req)=submit("video $token ${even(width)} ${even(height)}")
-            req.future.whenComplete { reply,error->
-                if(error!=null || reply.code!=0) videos.remove(token)?.finish()
-                requests.remove(id)
-            }
-        } catch(e:Exception) { videos.remove(token);video.finish();throw e }
+            val jar=if(fallback)"legacy" else runCatching { screenServer.absolutePath }.getOrDefault("legacy")
+            val (id,req)=submit("video $token ${even(width)} ${even(height)} $jar")
+            try {
+                val reply=req.future.get(4,TimeUnit.SECONDS)
+                check(reply.code==0) { "Android screen encoder failed to start" }
+                video.format=reply.rows.firstOrNull { it=="scrcpy" || it=="raw" } ?: "raw"
+            } finally { requests.remove(id) }
+        } catch(e:Exception) { video.close();throw e }
         return video
     }
     @Volatile private var process: Process? = null
