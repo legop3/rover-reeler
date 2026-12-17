@@ -150,6 +150,17 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       const video=document.querySelector('video[aria-label="Live phone screen"]');
       return video.currentTime>t+0.2 && video.getVideoPlaybackQuality().totalVideoFrames>=3;
     },startTime);
+    // Exercise real decoded playback after forcing the player behind the
+    // live edge. A maintenance desktop must catch up instead of playing old video.
+    await page.waitForFunction(()=>{
+      const v=document.querySelector('video[aria-label="Live phone screen"]');
+      return v.buffered.length>0 && v.buffered.end(v.buffered.length-1)-v.buffered.start(v.buffered.length-1)>1.3;
+    },undefined,{timeout:6000});
+    await preview.evaluate(v=>{v.pause();v.currentTime=v.buffered.end(v.buffered.length-1)-1.1;});
+    await page.waitForFunction(()=>{
+      const v=document.querySelector('video[aria-label="Live phone screen"]');
+      return !v.paused && v.buffered.length>0 && v.buffered.end(v.buffered.length-1)-v.currentTime<0.6;
+    },undefined,{timeout:2000});
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
     await preview.click();
     await page.getByRole('group',{name:'Detected elements'}).getByText('Play',{exact:true}).waitFor();

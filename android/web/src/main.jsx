@@ -398,7 +398,7 @@ function Activities({s, operate, busy, online}) {
   return <>
     <Card title="Activities" meta={station.maintenance?'Maintenance':'Active'}>
       <p>{station.title}: {station.status}</p>
-      {!station.accessibility&&<p role="status" className="text-sm">Enable Rover Reeler in Android Accessibility settings to select and activate UI elements. If Android denies access, allow restricted settings in Rover Reeler’s App info first.</p>
+      {!station.accessibility&&<p role="status" className="text-sm">Enable Rover Reeler in Android Accessibility settings to select and activate UI elements. If Android denies access, allow restricted settings in Rover Reeler’s App info first.</p>}
       {!profiles.length&&<Muted>No activities yet. Add an app and teach its controls to get started.</Muted>}
       <div className="flex flex-wrap gap-2">
         {!station.maintenance&&<Button disabled={locked} onClick={()=>operate('maintenance')}>Enter maintenance</Button>}
