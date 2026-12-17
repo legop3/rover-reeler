@@ -243,8 +243,10 @@ static int install_update(unsigned req,const char *user) {
     // Streaming avoids package manager SELinux restrictions on private paths.
     // The app verifies the release and signer; Android enforces package and
     // signature compatibility, and -r keeps data. Never use -d or uninstall.
+    // With -S and no positional path, PackageManager reads stdin. Some
+    // Android releases parse a bare "-" as an unknown option before install.
     char *args[]={"/system/bin/pm","install","-r","--user",(char *)user,
-        "--pkg","land.otter.reeler","-S",size,"-",NULL};
+        "--pkg","land.otter.reeler","-S",size,NULL};
     int result=run_input(req,args,fd,180000,1);
     close(fd);return result;
 }
