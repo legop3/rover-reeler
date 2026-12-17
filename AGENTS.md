@@ -221,6 +221,8 @@ If evidence contradicts an earlier assumption, reassess the diagnosis rather tha
 
 ## Compatibility and data preservation
 
+- Keep published development APKs on the fixed public apksig test signing identity pinned in `android/scripts/sign-apk.sh`. Do not rotate it automatically or require manual secrets configuration. Treat this as development-only update compatibility, not publisher authentication.
+
 - Preserve user data and existing configuration.
 - Consider migrations before changing persisted formats.
 - Avoid breaking existing installations unnecessarily.

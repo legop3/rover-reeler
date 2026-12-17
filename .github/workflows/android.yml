@@ -96,11 +96,7 @@ jobs:
         with:
           name: rover-reeler-unsigned-apk
           path: unsigned
-      - name: Sign and verify APK using persistent release identity
-        env:
-          REELER_ANDROID_KEYSTORE: ${{ secrets.REELER_ANDROID_KEYSTORE }}
-          REELER_ANDROID_KEY_PASSWORD: ${{ secrets.REELER_ANDROID_KEY_PASSWORD }}
-          REELER_ANDROID_CERT_SHA256: ${{ vars.REELER_ANDROID_CERT_SHA256 }}
+      - name: Sign and verify APK using fixed public development identity
         run: bash android/scripts/sign-apk.sh unsigned/app-release-unsigned.apk dist/rover-reeler.apk
       - name: Publish signed Android development APK
         env:
@@ -118,5 +114,5 @@ jobs:
           gh release create "$tag" dist/rover-reeler.apk dist/SHA256SUMS dist/SIGNER-SHA256 \
             --target "$GITHUB_SHA" \
             --title "Android development build (${GITHUB_SHA:0:12})" \
-            --notes "Development APK for testing Rover Reeler, signed with the persistent project key. Upgrades from this signing identity retain configuration; older debug-signed builds require a one-time migration. See android/README.md for installation and implementation status." \
+            --notes "Development APK for testing Rover Reeler, signed with a fixed public Android apksig test fixture. Install only trusted repository releases. Upgrades from this signing identity retain configuration; older debug-signed builds require a one-time migration. See android/README.md for installation and implementation status." \
             --latest

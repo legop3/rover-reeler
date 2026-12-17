@@ -20,18 +20,9 @@ The activity lifecycle, controller learning and interception, actual media actio
 
 Download `rover-reeler.apk` from the [latest Android development release](https://github.com/legop3/rover-reeler/releases/latest). A successful main-branch Android build publishes the APK, SHA256SUMS and SIGNER-SHA256 under an immutable `android-<commit SHA>` tag. Pull requests build and test without publishing. Firmware releases use separate tags. Install on the rooted phone, open Rover Reeler and grant the root manager request. Configure the MRR server origin, nickname and command name. The Overview shows the phone's LAN addresses. The app and remote browser share the same interface.
 
-Published APKs are signed with the persistent project certificate. Main builds fail publication if signing secrets are missing or if the resulting certificate differs from the configured fingerprint. PR test artifacts and local debug builds use a debug key and are not upgrade-compatible with published APKs. Releases are still development builds, despite using persistent signing.
+Published APKs use the fixed public RSA-2048 signing test fixture from Android's apksig test suite, pinned to commit `fabf6f4ef793eb25c057cfb94542db136cb41872`. No repository secrets or manual key setup are needed. The signing job retrieves the fixture from the Android Open Source Project, verifies the signed APK against the pinned certificate, and publishes `SIGNER-SHA256`. This is an APK test fixture, not an Android OS platform signing key. Do not change the fixture or revision in routine development.
 
-### One-time signing setup (repository owner)
-
-Install GitHub CLI, a JDK (keytool) and OpenSSL, authenticate with `gh auth login`, then run from the repository root:
-
-```sh
-bash android/scripts/setup-signing.sh
-gh workflow run android.yml --ref main
-```
-
-The script generates a private PKCS12 key and password outside the checkout, sets the two Actions secrets directly and pins the public certificate digest in a repository variable. Back up both private files securely. It refuses accidental key rotation; loss of the key prevents normal APK upgrades. Never commit the private key or password. Subsequent builds sign only in the trusted main publication job. `SIGNER-SHA256` is published alongside the APK.
+**Development trust limitation:** this is a shared public test identity, not a private project-specific key or publisher authentication. Anyone using the fixture could sign a compatible APK; install only trusted repository releases, especially because Reeler requests root. PR debug artifacts and ordinary local debug builds are not upgrade-compatible with published APKs. To build locally with the same development identity, assemble the unsigned release and run `bash android/scripts/sign-apk.sh android/app/build/outputs/apk/release/app-release-unsigned.apk dist/rover-reeler.apk` from the repository root with the Android SDK, curl and OpenSSL available.
 
 ### Migrating the earlier debug APK
 
