@@ -103,11 +103,13 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({ channel: 'chrome' });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.goto('http://127.0.0.1:' + server.address().port);
+    assert.equal(await page.evaluate(() => !!window.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42C00A"')), true,
+      'The integration browser must support the H.264 Constrained Baseline fixture');
     await page.getByText('78% · Charging', { exact: true }).waitFor();
     assert.ok(await page.locator('section.panel-section').count() >= 3, 'Upstream CardFrame rendered');
     const background = await page.locator('section.panel-section').first().evaluate(node => getComputedStyle(node).backgroundColor);
@@ -137,7 +139,10 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     try{await page.waitForFunction(()=>document.querySelector('video[aria-label="Live phone screen"]')?.videoWidth>0,undefined,{timeout:12000});}
     catch(e){throw Error('H264 playback failed: '+JSON.stringify(await preview.evaluate(v=>({error:v.error?.message,src:v.currentSrc,ready:v.readyState,buffered:v.buffered.length,codec:MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')})))+'; '+(await page.locator('body').innerText()).slice(-2500)+'; JS: '+errors.join('; '),{cause:e});}
     const startTime=await preview.evaluate(v=>v.currentTime);
-    await page.waitForFunction(t=>document.querySelector('video[aria-label="Live phone screen"]').currentTime>t+0.2,startTime);
+    await page.waitForFunction(t=>{
+      const video=document.querySelector('video[aria-label="Live phone screen"]');
+      return video.currentTime>t+0.2 && video.getVideoPlaybackQuality().totalVideoFrames>=3;
+    },startTime);
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
     await preview.click();
     await page.getByText('1. Tap',{exact:true}).waitFor();

@@ -69,9 +69,11 @@ jobs:
           PY
       - name: Run unit tests and build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
-      - name: Install browser for UI integration tests
+      # Playwright's bundled Chromium lacks the proprietary H.264 decoder
+      # needed by the actual remote-screen playback acceptance test.
+      - name: Install H.264-capable Chrome for UI integration tests
         working-directory: android/web
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chrome
       - name: Test bundled configuration UI in browser
         working-directory: android/web
         run: npm test
