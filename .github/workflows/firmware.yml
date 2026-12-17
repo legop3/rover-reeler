@@ -1,0 +1,85 @@
+name: ESP32 firmware
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware.yml'
+  pull_request:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run firmware host tests
+        working-directory: firmware
+        run: |
+          set -euo pipefail
+          for test in tests/*_test.c; do
+            cc -std=c11 -Wall -Wextra -Werror "$test" -o /tmp/firmware-test
+            /tmp/firmware-test
+          done
+      - uses: docker/setup-buildx-action@v3
+      - name: Compile and export all variants
+        run: docker buildx build --target firmware-export --platform linux/amd64 --output type=local,dest=dist firmware
+      - name: Verify and checksum release files
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for file in bootloader.bin partition-table.bin freepbxselect_gamepad.bin freepbxselect-gamepad.bin keyboard-bootloader.bin keyboard-partition-table.bin freepbxselect_keyboard.bin freepbxselect-keyboard.bin keepalive-bootloader.bin keepalive-partition-table.bin freepbxselect_keyboard_keepalive.bin freepbxselect-keyboard-keepalive.bin; do
+            test -s "$file"
+          done
+          test "$(find . -maxdepth 1 -name '*.bin' | wc -l)" -eq 12
+          sha256sum *.bin > SHA256SUMS
+          cp ../firmware/README.md FLASHING.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32-firmware
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: firmware-release-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: esp32-firmware
+          path: dist
+      - name: Publish firmware-only GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="firmware-${GITHUB_SHA}"
+          (cd dist && sha256sum -c SHA256SUMS)
+          if gh release view "$tag" --json assets,isDraft > /tmp/release.json 2>/dev/null; then
+            # A successful release is immutable for a given source commit.
+            # Do not silently accept an incomplete or draft release on rerun.
+            jq -e '.isDraft == false' /tmp/release.json
+            jq -r '.assets[].name' /tmp/release.json | sort > /tmp/published-assets
+            (cd dist && printf '%s\n' *) | sort > /tmp/expected-assets
+            diff -u /tmp/expected-assets /tmp/published-assets
+            echo "Firmware release already exists with all expected assets."
+            exit 0
+          fi
+          gh release create "$tag" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "ESP32 firmware (${GITHUB_SHA:0:12})" \
+            --notes "Standalone ESP32 controller firmware. Includes keyboard, keyboard with power-bank keep-alive, and gamepad builds. See FLASHING.md for wiring and pairing-preserving updates. Existing working controllers do not need to be reflashed." \
+            --latest=false
