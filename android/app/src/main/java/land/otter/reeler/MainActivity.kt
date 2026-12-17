@@ -1,0 +1,43 @@
+package land.otter.reeler
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+
+/** The local configuration screen is the same site served to LAN browsers. */
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    private val handler = Handler(Looper.getMainLooper())
+    private val home = "http://127.0.0.1:${AdminServer.PORT}/"
+    private var attempts = 0
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        startForegroundService(Intent(this, ApplianceService::class.java))
+        web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.domStorageEnabled = false
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    !request.url.toString().startsWith(home)
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame && attempts++ < 15) handler.postDelayed({ if (!isFinishing) view.loadUrl(home) }, 500)
+                }
+            }
+        }
+        setContentView(web)
+        web.loadUrl(home)
+    }
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        web.destroy()
+        super.onDestroy()
+    }
+}

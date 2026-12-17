@@ -7,4 +7,5 @@ See [the project specification and implementation outline](DESIGN.md) for the ag
 
 - [models/](models/): original FreeCAD project and exported 3MF print files.
 - [firmware/](firmware/README.md): standalone optional ESP32 three-button controller firmware, wiring, build and flashing instructions. Download binaries from [Releases](https://github.com/legop3/rover-reeler/releases). Existing FreePBX Select keyboards can continue to be used without reflashing.
-- [DESIGN.md](DESIGN.md): planned Android appliance. Application implementation has not started.
+- [android/](android/README.md): Android appliance implementation and development setup.
+- [DESIGN.md](DESIGN.md): agreed scope and initial release acceptance criteria.

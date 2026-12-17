@@ -1,0 +1,62 @@
+package land.otter.reeler
+
+data class BatteryReading(val percent: Int?, val plugged: Boolean, val charging: Boolean, val temperature: Double?)
+enum class BatteryBand { NORMAL, LOW, CRITICAL }
+
+/** A single transition detector, independent of MRR connectivity. */
+class HealthTracker {
+    private var previous: BatteryReading? = null
+    private var band = BatteryBand.NORMAL
+    private var hot = false
+    fun update(next: BatteryReading, config: Config): List<String> {
+        val out = mutableListOf<String>()
+        val old = previous
+        val percent = next.percent
+        if (old != null && old.plugged != next.plugged) {
+            out += if (next.plugged) "External power connected." else "External power disconnected."
+        }
+        if (old != null && old.charging != next.charging) {
+            out += if (next.charging) "Charging started." else "Charging stopped."
+        }
+        if (percent != null) {
+            val newBand = when {
+                percent <= config.criticalBattery -> BatteryBand.CRITICAL
+                band == BatteryBand.CRITICAL && percent < config.criticalBattery + 3 -> BatteryBand.CRITICAL
+                percent <= config.lowBattery -> BatteryBand.LOW
+                band != BatteryBand.NORMAL && percent < config.lowBattery + 3 -> BatteryBand.LOW
+                else -> BatteryBand.NORMAL
+            }
+            if (old != null && band != newBand) {
+                out += when (newBand) {
+                    BatteryBand.CRITICAL -> "Battery critical ($percent%)."
+                    BatteryBand.LOW -> "Battery low ($percent%)."
+                    BatteryBand.NORMAL -> "Battery recovered ($percent%)."
+                }
+            }
+            band = newBand
+        }
+        next.temperature?.let { temperature ->
+            val newHot = temperature >= config.hotBattery || (hot && temperature >= config.hotBattery - 2)
+            if (old != null && hot != newHot) {
+                out += if (newHot) "Battery temperature high (${"%.1f".format(java.util.Locale.ROOT, temperature)} °C)." else "Battery temperature recovered."
+            }
+            hot = newHot
+        }
+        previous = next
+        return out
+    }
+    fun problems(): List<String> {
+        val reading = previous ?: return emptyList()
+        val result = mutableListOf<String>()
+        if (band != BatteryBand.NORMAL) result += "Battery ${band.name.lowercase(java.util.Locale.ROOT)} (${reading.percent ?: "unknown"}%)."
+        if (hot) result += "Battery temperature high (${reading.temperature} °C)."
+        return result
+    }
+}
+
+fun publicCommand(text: String, name: String): String? {
+    val words = text.trim().lowercase(java.util.Locale.ROOT).split(Regex("\\s+"))
+    if (words.firstOrNull() != name || words.size > 2) return null
+    val command = words.getOrElse(1) { "help" }
+    return command.takeIf { it in setOf("help", "status", "modes") }
+}

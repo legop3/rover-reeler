@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rover Reeler</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body><main>
+<header><h1>Rover Reeler</h1><p>Appliance setup and monitoring</p></header>
+<p class="notice">Development build. Media activities, button mapping and remote desktop are not available yet.</p>
+<section><h2>Overview</h2><div id="overview" class="grid" aria-live="polite"></div><p id="addresses"></p></section>
+<section><h2>Root access</h2><p id="root-status">Connecting…</p><button id="root-check" type="button">Check root again</button><p class="muted">Approve the root request on the phone. Root is required for operation.</p></section>
+<form id="config">
+<section><h2>MRR connection</h2>
+<label>Server URL<input name="server" type="url" placeholder="https://your-rover-server.example"></label>
+<label>Bot nickname<input name="nickname" maxlength="32" required></label>
+<label>Command name<input name="command" maxlength="24" required></label>
+<p class="muted">The bot supports help, status and modes in this setup build. No administrative chat commands.</p>
+</section>
+<section><h2>Health alerts</h2>
+<label class="check"><input name="alerts" type="checkbox"> Announce battery and charging transitions in MRR chat</label>
+<div class="grid"><label>Low battery (%)<input name="lowBattery" type="number" min="2" max="80" required></label>
+<label>Critical battery (%)<input name="criticalBattery" type="number" min="1" max="30" required></label>
+<label>High temperature (°C)<input name="hotBattery" type="number" min="35" max="60" required></label></div>
+</section>
+<section><h2>Onscreen controls</h2><label class="check"><input name="overlay" type="checkbox"> Show floating settings button</label><p id="overlay-status" class="muted"></p></section>
+<div class="save"><button type="submit" id="save" disabled>Save configuration</button><span id="result" role="status"></span></div>
+</form>
+<section><h2>Detected input devices</h2><p class="muted">Android device inventory. These devices are not intercepted or assigned to buttons yet.</p><div id="devices"></div></section>
+<section><h2>Recent events</h2><div id="events"></div></section>
+<footer>Trusted local network only. Anyone who can reach this interface can change appliance settings.</footer>
+</main></body></html>

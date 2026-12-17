@@ -1,6 +1,6 @@
 # Rover Reeler: design and implementation outline
 
-Status: agreed initial design, not implemented. Follow [AGENTS.md](AGENTS.md).
+Status: agreed initial design, implementation in progress. See [current Android implementation status](android/README.md). Follow [AGENTS.md](AGENTS.md).
 
 ## Purpose and scope
 
