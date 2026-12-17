@@ -45,7 +45,20 @@ jobs:
         run: |
           cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror native/controller.c -o /tmp/reeler-input
           /tmp/reeler-input list
-          if /tmp/reeler-input capture /etc/passwd abc; then exit 1; fi
+          python3 - <<'PY'
+          import subprocess
+          p = subprocess.Popen(['/tmp/reeler-input','serve'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+          def request(line):
+              p.stdin.write(line+'\n')
+              p.stdin.flush()
+              return p.stdout.readline().strip()
+          assert request('1 grab 1 /etc/passwd 0123456789abcdef') == 'R 1 2'
+          assert request('2 arbitrary') == 'R 2 2'
+          assert request('3 release 1') == 'R 3 0'
+          assert request('4 list').startswith(('D 4 ', 'R 4 ')) 
+          p.stdin.close()
+          assert p.wait(timeout=5) == 0
+          PY
       - name: Run unit tests and build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
       - name: Install browser for UI integration tests

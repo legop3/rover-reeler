@@ -48,7 +48,7 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
       <Muted>{s.station.accessibility ? 'Media accessibility connected' : 'Waiting for media accessibility. Check root.'}</Muted>
       <div className="flex flex-wrap gap-2">
         {s.station.maintenance
-          ? <Button disabled={busy || !online || !s.root || !s.station.accessibility || s.station.bindings.some(b => !b.binding)} onClick={() => operate('resume')}>Resume appliance</Button>
+          ? <Button disabled={busy || !online || !s.root || !s.station.accessibility || s.station.bindings.some(b => !b.binding) || !s.station.available.some(m => m.id === s.station.activity && m.available)} onClick={() => operate('resume')}>Resume appliance</Button>
           : <Button disabled={busy || !online} onClick={() => operate('maintenance')}>Enter maintenance</Button>}
       </div>
       <Muted>Maintenance releases controller grabs and stops automatic foreground and display management.</Muted>
@@ -72,7 +72,7 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
           <Field label="Bot nickname"><Input name="nickname" maxLength={32} required value={draft.nickname} onChange={v => edit('nickname', v)} /></Field>
           <Field label="Command name"><Input name="command" maxLength={24} required value={draft.command} onChange={v => edit('command', v)} /></Field>
         </div>
-        <Muted>Chat commands: {draft.command} help, status, modes, stats, instagram, youtube. Media actions require a physical press.</Muted>
+        <Muted>Chat commands: {draft.command} help, status, modes, stats, and each enabled activity's configured command. Button actions require a physical press.</Muted>
       </Card>
       <Card title="Health alerts">
         <Check label="Announce battery and charging transitions in MRR chat" checked={draft.alerts} onChange={v => edit('alerts', v)} />
@@ -127,7 +127,7 @@ function Controller({ s, operate, busy, online }) {
       {station.lastTest && <p className="text-green-300 text-sm">{station.lastTest}</p>}
     </Card>
     {station.bindings.map(b => <Card key={b.control} title={b.label} meta={b.binding ? b.captured ? 'Intercepted' : b.connected ? 'Connected' : 'Disconnected' : 'Not learned'}>
-      <Muted>{({NEXT:'Next video',LIKE:'Like current video',PREVIOUS:'Previous video'})[b.control]}</Muted>
+      <Muted>{({NEXT:'Front left',LIKE:'Front right',PREVIOUS:'Side'})[b.control]}</Muted>
       {b.binding && <p className="text-sm">{b.binding.name} · {b.binding.type === 1 ? 'Button ' + b.binding.code : 'Direction ' + b.binding.code + ' / ' + b.binding.direction}</p>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={disabled || !station.maintenance || !selected || !!station.learning || station.testing}
@@ -146,15 +146,119 @@ function Controller({ s, operate, busy, online }) {
     </Card>
   </>;
 }
+const controls = [['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
+const stepKinds = [['CLICK','Click visible UI control'],['TAP','Tap screen position'],['SWIPE','Swipe'],['KEY','Navigation/media key'],['WAIT','Wait']];
+const keyChoices = [[4,'Back'],[19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[23,'Select'],[62,'Space'],[66,'Enter'],[85,'Play/pause'],[86,'Stop playback'],[87,'Next track'],[88,'Previous track'],[126,'Play'],[127,'Pause']];
+const newStep = kind => ({kind,target:'',x:50,y:75,toX:50,toY:25,duration:200,key:66});
+const newProfile = () => ({id:'',title:'',packageId:'',enabled:true,readyTarget:'',startup:[],buttons:{},sounds:{}});
+function TargetField({label,value,onChange,targets}) {
+  return <Field label={label}>
+    <Input value={value} onChange={onChange} placeholder="Exact label or id:resource_name" maxLength={180}/>
+    {targets.length>0 && <select className="field-input px-2 py-2" aria-label={label+' from inspected screen'} value="" onChange={e=>{if(e.target.value) onChange(e.target.value);}}>
+      <option value="">Choose from inspected screen…</option>
+      {targets.map(t=><option key={t.target} value={t.target}>{t.label} ({t.target})</option>)}
+    </select>}
+  </Field>;
+}
+function SequenceEditor({steps,onChange,startup=false,targets=[]}) {
+  const kinds=startup?stepKinds.filter(k=>['CLICK','WAIT'].includes(k[0])):stepKinds;
+  const edit=(index,changes)=>onChange(steps.map((step,i)=>i===index?{...step,...changes}:step));
+  const number=(index,key,label,min,max)=><Field label={label}><Input type="number" min={min} max={max} required value={steps[index][key]} onChange={v=>edit(index,{[key]:v===''?'':Number(v)})}/></Field>;
+  return <div className="space-y-2">
+    {!steps.length && <Muted>{startup?'No extra navigation.':'No action assigned.'}</Muted>}
+    {steps.map((step,index)=><div key={index} className="border border-neutral-700 rounded p-2 space-y-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label={'Step '+(index+1)}><select className="field-input px-2 py-2" value={step.kind} onChange={e=>edit(index,newStep(e.target.value))}>{kinds.map(k=><option key={k[0]} value={k[0]}>{k[1]}</option>)}</select></Field>
+        <Button disabled={!index} onClick={()=>onChange(steps.map((s,i)=>i===index-1?step:i===index?steps[index-1]:s))}>Move up</Button>
+        <Button onClick={()=>onChange(steps.filter((_,i)=>i!==index))}>Remove step</Button>
+      </div>
+      {step.kind==='CLICK'&&<TargetField label="Control label or resource ID" value={step.target} targets={targets} onChange={target=>edit(index,{target})}/>}
+      {['TAP','SWIPE'].includes(step.kind)&&<div className="grid grid-cols-2 gap-2">
+        {number(index,'x','X (%)',1,99)}{number(index,'y','Y (%)',1,99)}
+        {step.kind==='SWIPE'&&<>{number(index,'toX','End X (%)',1,99)}{number(index,'toY','End Y (%)',1,99)}</>}
+      </div>}
+      {['SWIPE','WAIT'].includes(step.kind)&&number(index,'duration','Duration (ms)',50,3000)}
+      {step.kind==='KEY'&&<Field label="Key"><select className="field-input px-2 py-2" value={step.key} onChange={e=>edit(index,{key:Number(e.target.value)})}>{keyChoices.map(k=><option key={k[0]} value={k[0]}>{k[1]}</option>)}</select></Field>}
+    </div>)}
+    <Button disabled={steps.length>=5} onClick={()=>onChange([...steps,newStep(startup?'CLICK':'SWIPE')])}>Add step</Button>
+  </div>;
+}
 function Activities({s, operate, busy, online}) {
-  const station = s?.station;
-  if (!station) return <Card title="Activities">Waiting for appliance service…</Card>;
+  const station=s?.station;
+  const [editing,setEditing]=useState(null),[profile,setProfile]=useState(null),[deleting,setDeleting]=useState(null);
+  const [appSearch,setAppSearch]=useState('');
+  if(!station) return <Card title="Activities">Waiting for appliance service…</Card>;
+  const apps=station.apps||[], profiles=station.available||[];
+  const locked=busy||!online, canEdit=!locked&&station.maintenance&&!station.setupBusy;
+  const start=p=>{setEditing(p?.id||'');setProfile(p?{...newProfile(),...p,buttons:{...p.buttons},sounds:{...p.sounds}}:newProfile());setAppSearch('');setDeleting(null);};
+  const change=(key,value)=>setProfile(p=>({...p,[key]:value}));
+  const targets=station.setupProfile===editing&&profiles.some(m=>m.id===editing&&m.packageId===profile?.packageId)?station.targets||[]:[];
+  async function save(e) {
+    e.preventDefault();
+    if(!canEdit||!profile) return;
+    const {id,title,packageId,enabled,readyTarget,startup,buttons,sounds}=profile;
+    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled,readyTarget,startup,buttons,sounds}});
+    if(ok){setEditing(id.trim().toLowerCase());setProfile(null);}
+  }
+  const setupDisabled=locked||!station.maintenance||!s.root||station.setupBusy;
   return <>
-    {station.available.map(m => <Card key={m.id} title={m.title} meta={m.id === station.activity ? 'Selected' : m.installed ? 'Installed' : 'Not installed'}>
-      <Muted>{m.installed ? 'Front left: next · Front right: like · Side: previous' : 'Install and sign into the normal Android app first.'}</Muted>
-      <Button disabled={busy || !online || !m.installed || station.activity === m.id} onClick={() => operate('select',{activity:m.id})}>Select activity</Button>
+    <Card title="Activities" meta={station.maintenance?'Maintenance':'Active'}>
+      <Muted>Create an activity for any installed launchable Android app. Activities share the same three physical controls, but each profile has its own actions and chat command. Edit in maintenance mode.</Muted>
+      <div className="flex flex-wrap gap-2">
+        {!station.maintenance&&<Button disabled={locked} onClick={()=>operate('maintenance')}>Enter maintenance</Button>}
+        <Button disabled={!canEdit||profile!==null} onClick={()=>start(null)}>Add activity</Button>
+      </div>
+      <p>{station.title}: {station.status}</p>
+    </Card>
+    {profile!==null&&<form className={'flex flex-col '+themeGapClass} onSubmit={save}>
+      <Card title={editing?'Edit activity':'Add activity'}>
+        <fieldset disabled={!canEdit} className="space-y-3 min-w-0">
+          <Field label="Activity name"><Input value={profile.title} required maxLength={60} onChange={v=>change('title',v)}/></Field>
+          <Field label="Chat command"><Input value={profile.id} required pattern="[a-z0-9][a-z0-9_-]{0,23}" maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
+          <Muted>{s.config.command} {profile.id||'activity'}</Muted>
+          <Field label="Find installed app"><Input value={appSearch} onChange={setAppSearch} placeholder="Search apps"/></Field>
+          <Field label="Android app"><select required className="field-input px-2 py-2" value={profile.packageId} onChange={e=>change('packageId',e.target.value)}>
+            <option value="">Choose an app</option>
+            {profile.packageId&&!apps.some(a=>a.packageId===profile.packageId)&&<option value={profile.packageId}>{profile.packageId} (unavailable)</option>}
+            {apps.filter(a=>a.packageId===profile.packageId||(a.label+' '+a.packageId).toLowerCase().includes(appSearch.toLowerCase())).map(a=><option key={a.packageId} value={a.packageId}>{a.label} ({a.packageId})</option>)}
+          </select></Field>
+          <Check label="Enabled for activity selection and MRR chat" checked={profile.enabled} onChange={v=>change('enabled',v)}/>
+          <TargetField label="Ready-screen target (optional)" value={profile.readyTarget} onChange={v=>change('readyTarget',v)} targets={targets}/>
+          <Muted>Leave readiness blank to accept any screen of the chosen app. For a specific screen, choose a visible control unique to it. Use a remote browser to inspect the phone while the app is foreground.</Muted>
+        </fieldset>
+      </Card>
+      <Card title="Startup navigation"><Muted>Optional named UI clicks and waits to reach the activity screen. Startup navigation runs once when preparing the activity screen; failed navigation requires attention, not repeated blind clicks.</Muted>
+        <fieldset disabled={!canEdit}><SequenceEditor startup steps={profile.startup} onChange={v=>change('startup',v)} targets={targets}/></fieldset>
+      </Card>
+      {controls.map(([key,label])=><Card title={label} key={key}>
+        <fieldset disabled={!canEdit} className="space-y-2">
+          <SequenceEditor steps={profile.buttons[key]||[]} onChange={v=>change('buttons',{...profile.buttons,[key]:v})} targets={targets}/>
+          <Field label={label+' sound'}><select className="field-input px-2 py-2" value={profile.sounds[key]||'default'} onChange={e=>change('sounds',{...profile.sounds,[key]:e.target.value})}>
+            <option value="default">Default</option><option value="none">None</option><option value="beep">Beep</option><option value="ack">Confirmation</option>
+          </select></Field>
+        </fieldset>
+      </Card>)}
+      <Card title="Save profile"><div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={!canEdit}>Save activity</Button><Button onClick={()=>{setProfile(null);setEditing(null);}}>Cancel</Button>
+      </div></Card>
+    </form>}
+    {profiles.map(m=><Card key={m.id} title={m.title} meta={!m.enabled?'Disabled':!m.installed?'App unavailable':m.id===station.activity?'Selected':'Available'}>
+      <p className="text-sm">{m.appLabel||m.packageId||'No app selected'}</p>
+      <Muted>Chat: {s.config.command} {m.id}</Muted>
+      {!m.installed&&<Muted>Select the correct installed app using Edit activity.</Muted>}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={locked||!m.available||station.activity===m.id} onClick={()=>operate('select',{activity:m.id})}>{station.activity===m.id?'Selected':'Select activity'}</Button>
+        <Button disabled={!canEdit} onClick={()=>start(m)}>Edit activity</Button>
+        <Button disabled={setupDisabled||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>Open app for setup</Button>
+        <Button disabled={setupDisabled||!m.installed||!station.accessibility} onClick={()=>operate('inspectApp',{activity:m.id})}>Inspect app screen</Button>
+        <Button disabled={setupDisabled||!m.installed||!station.accessibility} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
+        <Button disabled={setupDisabled||!m.installed||!station.accessibility||!m.startup?.length} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
+        <Button disabled={!canEdit} onClick={()=>setDeleting(m.id)}>Remove activity</Button>
+      </div>
+      {deleting===m.id&&<div className="space-y-2"><p>Remove this saved profile? The Android app is not uninstalled.</p><Button disabled={!canEdit} onClick={async()=>{if(await operate('deleteProfile',{activity:m.id})){setDeleting(null);if(editing===m.id)setProfile(null);}}}>Confirm removal</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
+      {station.setupProfile===m.id&&station.setupStatus&&<p role="status">{station.setupStatus}</p>}
+      {station.setupProfile===m.id&&station.targets?.length>0&&<Muted>{station.targets.length} visible controls inspected. Edit activity to select one for readiness or a click step.</Muted>}
     </Card>)}
-    <Card title="Activity status"><p>{station.title}: {station.status}</p><Muted>When asleep, selecting a mode prepares it for the next physical press. No actions are sent from this page.</Muted></Card>
   </>;
 }
 function Diagnostics({ s }) {
@@ -228,8 +332,8 @@ function App() {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12000);
     try {
       const value = await api('station', {operation, ...fields}, controller.signal);
-      setState(value); acceptConfig(value.config); setNotice('');
-    } catch (e) { setNotice('Operation failed: ' + e.message); }
+      setState(value); acceptConfig(value.config); setNotice(''); return true;
+    } catch (e) { setNotice('Operation failed: ' + e.message); return false; }
     finally { clearTimeout(timer); saving.current = false; setBusy(false); }
   }
   async function rootCheck() {
@@ -253,7 +357,7 @@ function App() {
             className={(p === page ? 'button-dark' : 'surface') + ' px-3 py-2 text-sm'} onClick={() => setPage(p)}>{p}{p === 'Settings' && dirty ? ' *' : ''}</button>)}
         </nav>
       </CardFrame>
-      <Card title="Development build"><p className="text-amber-300 text-sm">Controller and media operation need verification on actual hardware. Photo Booth and remote desktop are not available yet.</p></Card>
+      <Card title="Development build"><p className="text-amber-300 text-sm">Controller and activity operation need verification on actual hardware. Photo Booth and remote desktop are not available yet.</p></Card>
       {error && <Card title="Connection error"><p role="alert" className="text-red-300 text-sm">{error}</p></Card>}
       {notice && <Card title="Configuration"><p role="status" className="text-sm">{notice}</p></Card>}
       {page === 'Overview' && <Overview s={s} rootCheck={rootCheck} checking={checking || !online} operate={operate} busy={busy} online={online} />}

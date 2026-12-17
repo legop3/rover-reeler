@@ -1,6 +1,7 @@
 package land.otter.reeler
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.PowerManager
@@ -21,7 +22,7 @@ class Station(
 ) {
     private val scanner = Executors.newSingleThreadExecutor()
     private val worker = Executors.newSingleThreadExecutor()
-    private val driver = ControllerDriver(context)
+    private val driver = ControllerDriver(root)
     private val power = context.getSystemService(PowerManager::class.java)
     private val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "reeler:controller").apply { setReferenceCounted(false) }
     private var tone: ToneGenerator? = null
@@ -62,16 +63,87 @@ class Station(
     private val missingReported = mutableSetOf<String>()
     private var lastFailure: String? = null
     private fun now() = SystemClock.elapsedRealtime()
-    private fun mode() = ActivityMode.from(config().activity)
-    private fun installed(m: ActivityMode) = context.packageManager.getLaunchIntentForPackage(m.packageId) != null
+    private val emptyProfile = ActivityProfile("unconfigured","No activity","",false)
+    private fun mode() = config().profiles.firstOrNull { it.id == config().activity } ?: emptyProfile
+    private data class AppChoice(val packageId: String,val label: String)
+    private var applications = emptyList<AppChoice>()
+    private var nextAppScan = 0L
+    private var startupPending = true
+    private var setupStatus = ""
+    private var setupProfile = ""
+    private var targets = JSONArray()
+    private fun refreshApps() {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val pm = context.packageManager
+        applications = pm.queryIntentActivities(intent,0)
+            .filter { it.activityInfo.packageName != context.packageName && it.activityInfo.enabled && it.activityInfo.applicationInfo.enabled }
+            .map { AppChoice(it.activityInfo.packageName,it.loadLabel(pm).toString()) }
+            .distinctBy { it.packageId }.sortedBy { it.label.lowercase(java.util.Locale.ROOT) }
+        nextAppScan = now()+10000
+    }
+    private fun installed(m: ActivityProfile) = m.packageId.isNotEmpty() && applications.any { it.packageId == m.packageId }
+    private fun available(m: ActivityProfile) = m.enabled && installed(m)
+    fun modes() = config().profiles.filter { it.enabled }.joinToString("; ") {
+        "${config().command} ${it.id}: ${it.title}" + (if(installed(it)) "" else " (app unavailable)")
+    }.ifBlank { "No enabled activities." }
+    fun title() = mode().title
+    fun saveProfile(profile: ActivityProfile,previousId: String) {
+        check(maintenance && !workerBusy) { "Enter maintenance and finish the current setup operation first" }
+        val old=config()
+        check(previousId.isEmpty() || old.profiles.any { it.id == previousId }) { "Activity no longer exists" }
+        check(old.profiles.none { it.id == profile.id && it.id != previousId }) { "Chat command already in use" }
+        check(previousId.isNotEmpty() || old.profiles.size < 24) { "At most 24 activities" }
+        check(profile.packageId.isEmpty() || profile.packageId != context.packageName) { "Reeler itself cannot be an external activity" }
+        val profiles = if(previousId.isEmpty()) old.profiles + profile else old.profiles.map { if(it.id == previousId) profile else it }
+        val selected = if(old.activity == previousId || old.activity.isEmpty()) profile.id else old.activity
+        persist(old.copy(profiles=profiles,activity=selected))
+        cancel(); targets=JSONArray(); setupStatus="Activity saved"; setupProfile=profile.id; changed()
+    }
+    fun deleteProfile(id: String) {
+        check(maintenance && !workerBusy) { "Enter maintenance and finish the current setup operation first" }
+        val old=config()
+        check(old.profiles.any { it.id==id }) { "Activity no longer exists" }
+        val profiles=old.profiles.filterNot { it.id==id }
+        persist(old.copy(profiles=profiles,activity=if(old.activity==id) profiles.firstOrNull()?.id.orEmpty() else old.activity))
+        cancel(); targets=JSONArray(); setupStatus="Activity removed"; setupProfile=""; changed()
+    }
+    fun setup(id: String, operation: String) {
+        check(maintenance && rootOk()) { "Enter maintenance and grant root first" }
+        check(!workerBusy) { "Another activity operation is in progress" }
+        refreshApps()
+        val profile=config().profiles.firstOrNull { it.id==id } ?: error("Activity not found")
+        check(installed(profile)) { "Choose an installed app first" }
+        val service=MediaAccess.connected
+        if(operation!="openApp") check(service!=null) { "Media accessibility service is not connected" }
+        setupProfile=id; setupStatus="Working…"; targets=JSONArray()
+        var found=JSONArray()
+        job({ allowed ->
+            when(operation) {
+                "openApp" -> {
+                    if(!power.isInteractive && allowed()) root.screen(true)
+                    val result=if(allowed()) root.launch(profile) else RootAccess.Result(false,"Cancelled")
+                    MediaResult(Surface.UNKNOWN,if(result.ok) "App opened for human setup" else result.message)
+                }
+                "inspectApp" -> {
+                    found=service!!.targets(profile)
+                    val result=service.probe(profile)
+                    MediaResult(result.surface,if(found.length()>0) "Choose a visible UI target" else result.message)
+                }
+                "checkActivity" -> service!!.probe(profile)
+                "testStartup" -> service!!.runSequence(profile,profile.startup,root,allowed)
+                else -> error("Unknown setup operation")
+            }
+        },{ result -> setupStatus=result.message; targets=found })
+        changed()
+    }
     private fun enabled() = initialized && config().armed && !maintenance && rootOk() &&
-        config().bindings.size == Control.entries.size && MediaAccess.connected != null && installed(mode())
+        config().bindings.size == Control.entries.size && MediaAccess.connected != null && available(mode())
     private fun cancel() {
         epoch++; presses.reset(); ready = false; nextProbe = 0L; retries = 0
-        lastLaunch = -10000L
+        lastLaunch = -10000L; startupPending = true
     }
     fun initialize() {
-        initialized = true; maintenance = !config().armed; lastPhysical = now(); changed()
+        initialized = true; maintenance = !config().armed; lastPhysical = now(); refreshApps(); changed()
     }
     fun configurationChanged() { changed() }
     fun pause(reason: String = "Maintenance") {
@@ -83,15 +155,17 @@ class Station(
         check(rootOk()) { "Root is required" }
         check(config().bindings.size == Control.entries.size) { "Learn all three physical controls first" }
         check(MediaAccess.connected != null) { "Media accessibility service is not connected. Check root again." }
-        check(installed(mode())) { "${mode().title} app is not installed" }
+        refreshApps()
+        check(available(mode())) { "Select an enabled activity with an installed app first" }
         if (!config().armed) persist(config().copy(armed = true))
         learning = null; testUntil = 0; releaseCaptures(); cancel()
         maintenance = false; lastFailure = null; lastPhysical = now()
         status = "Preparing ${mode().title}"; event("Resumed ${mode().title}", false); changed()
     }
     fun select(id: String): String {
-        val next = ActivityMode.from(id)
-        check(installed(next)) { "${next.title} app is not installed" }
+        val next = config().profiles.firstOrNull { it.id==id } ?: error("Activity not found")
+        refreshApps()
+        check(available(next)) { "Activity is disabled or its app is unavailable" }
         if (config().activity != id) { persist(config().copy(activity = id)); cancel(); lastFailure = null }
         status = if (maintenance) "${next.title} selected for resume" else "Preparing ${next.title}"
         changed()
@@ -199,9 +273,10 @@ class Station(
         lastPhysical = t
         if (!presses.offer(control, t)) { changed(); return }
         accepted++
-        if (config().feedback) runCatching {
+        val sound = mode().sounds[control] ?: "default"
+        if (config().feedback && sound != "none") runCatching {
             if (tone == null) tone = ToneGenerator(AudioManager.STREAM_MUSIC, 45)
-            tone?.startTone(if (control == Control.LIKE) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP, 100)
+            tone?.startTone(if (sound == "ack" || (sound == "default" && control == Control.LIKE)) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP, 100)
         }
         nextProbe = 0; changed()
     }
@@ -241,6 +316,7 @@ class Station(
     fun tick() {
         if (closed || !initialized) return
         val t = now(); scan(t)
+        if(t >= nextAppScan) { refreshApps(); changed() }
         if (learning?.let { t >= it.until } == true) { learning = null; learnStatus = "Learning timed out"; releaseCaptures(); changed() }
         if (testUntil != 0L && t >= testUntil) { testUntil = 0; releaseCaptures(); learnStatus = "Test ended"; changed() }
         reconcile(t); health(t)
@@ -252,7 +328,7 @@ class Station(
                 val reason = when {
                     !rootOk() -> "Waiting for root"
                     MediaAccess.connected == null -> "Waiting for media accessibility service"
-                    !installed(mode()) -> "${mode().title} app is missing"
+                    !available(mode()) -> "Select an enabled activity with an installed app"
                     else -> "Controller mapping incomplete"
                 }
                 if (status != reason) { status = reason; ready = false; changed() }
@@ -260,7 +336,7 @@ class Station(
             }
             return
         }
-        if (presses.expire(t)) failure("Physical action expired before the media surface was ready")
+        if (presses.expire(t)) failure("Physical action expired before the activity was ready")
         if (workerBusy) return
         if (!power.isInteractive) {
             ready = false
@@ -288,7 +364,7 @@ class Station(
         val request = if (ready) presses.take(t) else null
         if (request != null) {
             // Consume before dispatch. Never replay an uncertain result.
-            job({ allowed -> service.perform(m, request.control, allowed) }, { result ->
+            job({ allowed -> service.perform(m, request.control, root, allowed) }, { result ->
                 ready = result.surface == Surface.READY; status = result.message
                 if (result.dispatched) dispatched++
                 if (result.surface == Surface.BLOCKED) { pause("Media app needs human attention"); failure("Media app needs human attention") }
@@ -296,21 +372,41 @@ class Station(
             return
         }
         val navigate = retries < 3 && t - lastLaunch >= 5000
+        val needsStartup=startupPending
         job({ allowed ->
-            val probe = service.probe(m, navigate, allowed)
+            val probe = service.probe(m)
             if (probe.surface == Surface.OTHER && navigate && allowed()) {
                 val launch = root.launch(m)
                 MediaResult(Surface.OTHER, if (launch.ok) "Opening ${m.title}" else "App launch failed: ${launch.message}")
+            } else if (navigate && needsStartup && allowed() && m.startup.isNotEmpty() &&
+                (probe.surface == Surface.HOME || (probe.surface == Surface.READY && m.readyTarget.isBlank()))) {
+                val result=service.runSequence(m,m.startup,root,allowed)
+                result.copy(message = "Startup: ${result.message}")
             } else probe
         }, { result ->
             ready = result.surface == Surface.READY; status = result.message
+            val startupRan = result.message.startsWith("Startup:")
+            if (result.surface == Surface.OTHER) startupPending=true
+            if (startupRan) {
+                startupPending=false
+                if (!result.completed) {
+                    pause("Startup navigation failed")
+                    failure(result.message)
+                    return@job
+                }
+            }
+            if (ready && m.readyTarget.isNotBlank()) {
+                // A verified ready screen can be recovered once if it is later lost.
+                startupPending=true
+            } else if (ready && m.startup.isEmpty()) startupPending=false
+            else if (ready && startupPending && m.startup.isNotEmpty()) ready=false
             if (ready) { lastFailure = null; retries = 0 }
-            if (result.message.startsWith("Opening ") || result.message.startsWith("App launch failed")) { lastLaunch = now(); retries++ }
+            if (result.message.startsWith("Opening ") || result.message.startsWith("App launch failed") || result.message.startsWith("Startup:")) { lastLaunch = now(); retries++ }
             if (result.surface == Surface.BLOCKED) { pause("Media app needs human attention"); failure("Media app needs human attention") }
             else if (retries >= 3 && !ready && now() - lastLaunch > 5000) {
                 pause("Media activity could not be restored"); failure("Media activity could not be restored; use maintenance to recover")
-            } else if (result.surface == Surface.UNKNOWN && pending == null && now() - lastPhysical > 15000) {
-                failure("Short-video surface not recognized; check the app in maintenance")
+            } else if (result.surface in setOf(Surface.UNKNOWN,Surface.HOME) && pending == null && now() - lastPhysical > 15000) {
+                failure("Activity screen not ready; check the configured ready-screen target in maintenance")
             }
         })
     }
@@ -320,7 +416,13 @@ class Station(
         return JSONObject().put("maintenance", maintenance).put("armed", config().armed)
             .put("activity", m.id).put("title", m.title).put("status", status).put("ready", ready)
             .put("accessibility", MediaAccess.connected != null)
-            .put("available", JSONArray(ActivityMode.entries.map { JSONObject().put("id", it.id).put("title", it.title).put("installed", installed(it)) }))
+            .put("available", JSONArray(config().profiles.map {
+                it.json().put("installed",installed(it)).put("available",available(it))
+                    .put("appLabel",applications.firstOrNull { a -> a.packageId==it.packageId }?.label ?: "")
+            }))
+            .put("apps",JSONArray(applications.map { JSONObject().put("packageId",it.packageId).put("label",it.label) }))
+            .put("setupProfile",setupProfile).put("setupStatus",setupStatus).put("setupBusy",workerBusy && maintenance)
+            .put("targets",targets)
             .put("controllers", JSONArray(inventory.map { it.json().put("captured", captures[it.id]?.ready == true) }))
             .put("controllerError", inventoryError ?: JSONObject.NULL)
             .put("bindings", JSONArray(Control.entries.map { control ->

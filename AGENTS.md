@@ -108,6 +108,9 @@ When adding functionality, consider how users discover it, configure it, use it 
 
 ## Configuration
 
+- External activities must be user-created, editable profiles for installed apps, not hardcoded integrations. Example profiles are data only and must be removable. Keep the same activity lifecycle for every profile.
+- Root operations and controller interception must share one long-lived privileged session; never invoke `su` during routine polling, button actions, or controller reconnects.
+
 - Provide defaults that work for most installations.
 - Expose settings only when users have a meaningful reason to change them.
 - Prefer automatic detection and management when reliable.

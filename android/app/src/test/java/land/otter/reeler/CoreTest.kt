@@ -22,6 +22,20 @@ class CoreTest {
         try { InputCode(3, 0, 1); fail("Unsupported axis accepted") }
         catch (_: IllegalArgumentException) {}
     }
+    @Test fun arbitraryProfilesPersistAndCommandsAreExact() {
+        val profile = ActivityProfile("arcade","Arcade","org.example.arcade", readyTarget="id:game",
+            startup=listOf(ActionStep(StepKind.CLICK,"Play")),
+            buttons=mapOf(Control.NEXT to listOf(ActionStep(StepKind.KEY,key=21),ActionStep(StepKind.WAIT,duration=300))),
+            sounds=mapOf(Control.NEXT to "none"))
+        val config=Config(activity=profile.id,profiles=listOf(profile))
+        assertEquals(config,Config.parse(config.json()))
+        assertEquals("arcade",publicCommand("reeler Arcade","reeler",setOf("arcade")))
+        assertNull(publicCommand("reeler arcade","reeler"))
+        assertEquals(emptyList<ActivityProfile>(),Config.parse(Config(activity="",profiles=emptyList()).json()).profiles)
+        assertEquals(ActivityProfile.examples(),Config.parse(JSONObject()).profiles)
+        try { ActivityProfile("reboot","Bad","org.example.app"); fail("Reserved command accepted") }
+        catch (_: IllegalArgumentException) {}
+    }
     @Test fun rejectsInvalidConfig() {
         for (bad in listOf(
             JSONObject().put("server", "file:///tmp/test"),
@@ -52,7 +66,7 @@ class CoreTest {
     @Test fun publicCommandsAreExactAndNonAdministrative() {
         assertEquals("status", publicCommand(" REELER   Status ", "reeler"))
         assertEquals("help", publicCommand("reeler", "reeler"))
-        assertEquals("youtube", publicCommand("reeler youtube", "reeler"))
+        assertEquals("youtube", publicCommand("reeler youtube", "reeler", setOf("youtube")))
         assertEquals("stats", publicCommand("reeler stats", "reeler"))
         for (text in listOf("reeler reboot", "reeler next", "hello reeler", "reelers status", "reeler status now", "!reeler status"))
             assertNull(publicCommand(text, "reeler"))

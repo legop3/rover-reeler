@@ -8,19 +8,17 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
-enum class ActivityMode(val id: String, val title: String, val packageId: String) {
-    INSTAGRAM("instagram", "Instagram Reels", "com.instagram.android"),
-    YOUTUBE("youtube", "YouTube Shorts", "com.google.android.youtube");
-    companion object { fun from(id: String) = entries.first { it.id == id } }
-}
 enum class Surface { OTHER, HOME, READY, BLOCKED, UNKNOWN, UNAVAILABLE }
-data class MediaResult(val surface: Surface, val message: String, val dispatched: Boolean = false)
+data class MediaResult(val surface: Surface, val message: String, val dispatched: Boolean = false, val completed: Boolean = false)
 
-/** Inspect only the current selected media app, never retain its content, and
- * dispatch only one deliberate physical action on a verified short-video surface. */
+/** Generic app-profile executor. No app-specific code or private media APIs. */
 class MediaAccess : AccessibilityService() {
     companion object {
         @Volatile var connected: MediaAccess? = null
@@ -31,120 +29,132 @@ class MediaAccess : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
     override fun onDestroy() { if (connected === this) connected = null; super.onDestroy() }
-
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
-        val task = FutureTask(block)
-        main.post(task)
-        return try { task.get(3, TimeUnit.SECONDS) } finally { task.cancel(false) }
+        val task = FutureTask(block); main.post(task)
+        return try { task.get(3,TimeUnit.SECONDS) } finally { task.cancel(false) }
     }
-    private data class Page(val surface: Surface, val nodes: List<AccessibilityNodeInfo> = emptyList(),
-                            val bounds: Rect = Rect())
-    private fun labels(node: AccessibilityNodeInfo) =
-        listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
-            .map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }.distinct()
-    private fun nodeText(node: AccessibilityNodeInfo): String = labels(node).joinToString(" ")
-    private fun id(node: AccessibilityNodeInfo) = node.viewIdResourceName?.substringAfterLast('/') ?: ""
-    private fun inspect(mode: ActivityMode): Page {
+    private data class Page(val surface: Surface,val nodes: List<AccessibilityNodeInfo> = emptyList(),val bounds: Rect = Rect())
+    private fun labels(n: AccessibilityNodeInfo) =
+        listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    private fun matches(n: AccessibilityNodeInfo,target: String): Boolean {
+        if(!n.isVisibleToUser || n.isPassword || target.isBlank()) return false
+        if(target.startsWith("id:")) {
+            val id = n.viewIdResourceName ?: return false
+            return id == target.removePrefix("id:") || id.substringAfterLast('/') == target.removePrefix("id:")
+        }
+        return labels(n).any { it.equals(target,ignoreCase=true) }
+    }
+    private fun inspect(profile: ActivityProfile): Page {
         val root = rootInActiveWindow ?: return Page(Surface.UNKNOWN)
         val pkg = root.packageName?.toString()
-        if (pkg != mode.packageId) return Page(if (pkg == "com.android.permissioncontroller" ||
-            pkg == "com.google.android.permissioncontroller" || pkg == "com.android.systemui") Surface.BLOCKED else Surface.OTHER)
+        if(pkg != profile.packageId) return Page(if(pkg in setOf("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.systemui")) Surface.BLOCKED else Surface.OTHER)
         val nodes = ArrayList<AccessibilityNodeInfo>()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty() && nodes.size < 700) {
-            val node = queue.removeFirst()
-            nodes.add(node)
-            if (queue.size < 700) for (i in 0 until minOf(node.childCount, 100)) {
-                node.getChild(i)?.let { if (queue.size < 700) queue.add(it) }
-            }
+        val queue = ArrayDeque<AccessibilityNodeInfo>(); queue.add(root)
+        while(queue.isNotEmpty() && nodes.size < 700) {
+            val n = queue.removeFirst(); nodes.add(n)
+            if(queue.size < 700) for(i in 0 until minOf(n.childCount,100)) n.getChild(i)?.let { if(queue.size < 700) queue.add(it) }
         }
         val blocked = nodes.any { n ->
-            val t = nodeText(n)
-            listOf("confirm your identity", "verify it's you", "verify it’s you", "security challenge",
-                "suspicious activity", "captcha", "try again later", "action blocked",
-                "sign in to continue", "log in to continue", "enter your password").any { t.contains(it) }
-                || id(n) in setOf("login_button", "challenge_container", "password")
+            n.isPassword || labels(n).any { label ->
+                val t=label.lowercase(java.util.Locale.ROOT)
+                listOf("confirm your identity","verify it's you","verify it’s you","security challenge","suspicious activity",
+                    "captcha","action blocked","sign in to continue","log in to continue","enter your password").any { t.contains(it) }
+            }
         }
         val bounds = Rect().also { root.getBoundsInScreen(it) }
-        if (blocked) return Page(Surface.BLOCKED, nodes, bounds)
-        val ready = when (mode) {
-            ActivityMode.INSTAGRAM -> nodes.any { id(it).startsWith("clips_viewer") || id(it).startsWith("clips_video") } ||
-                (nodes.any { id(it) == "clips_tab" && it.isSelected } && nodes.any { likeCandidate(it, mode) })
-            ActivityMode.YOUTUBE -> nodes.any { id(it).startsWith("reel_watch") || id(it).startsWith("reel_player") ||
-                id(it) == "reel_recycler" || id(it) == "reel_like_button" }
-        }
-        return Page(if (ready) Surface.READY else if (nodes.any { tab(it, mode) }) Surface.HOME else Surface.UNKNOWN, nodes, bounds)
+        val ready = profile.readyTarget.isBlank() || nodes.any { matches(it,profile.readyTarget) }
+        return Page(if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME,nodes,bounds)
     }
-    private fun tab(n: AccessibilityNodeInfo, mode: ActivityMode): Boolean {
-        if (!n.isVisibleToUser) return false
-        val text = labels(n)
-        return when (mode) {
-            ActivityMode.INSTAGRAM -> id(n) == "clips_tab" || text.any { it in setOf("reels", "reels tab") }
-            ActivityMode.YOUTUBE -> id(n) == "shorts_tab" || text.any { it in setOf("shorts", "shorts tab") }
-        }
-    }
-    private fun likeCandidate(n: AccessibilityNodeInfo, mode: ActivityMode): Boolean {
-        if (!n.isVisibleToUser) return false
-        val text = labels(n)
-        return (mode == ActivityMode.INSTAGRAM && id(n) == "like_button") ||
-            (mode == ActivityMode.YOUTUBE && id(n) == "reel_like_button") ||
-            text.any { it in setOf("like", "like video", "like this video", "unlike", "remove like", "liked") ||
-                it.startsWith("like this video,") || it.startsWith("unlike,") || it.startsWith("remove like,") }
-    }
-    private fun click(node: AccessibilityNodeInfo, mode: ActivityMode): Boolean {
-        var n: AccessibilityNodeInfo? = node
+    private fun click(n: AccessibilityNodeInfo,profile: ActivityProfile): Boolean {
+        var node: AccessibilityNodeInfo?=n
         repeat(4) {
-            val current = n ?: return false
-            if (current.packageName?.toString() != mode.packageId) return false
-            if (current.isClickable && current.isEnabled) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            n = current.parent
+            val current=node ?: return false
+            if(current.packageName?.toString()!=profile.packageId || current.isPassword) return false
+            if(current.isClickable && current.isEnabled) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            node=current.parent
         }
         return false
     }
-    fun probe(mode: ActivityMode, navigate: Boolean, allowed: () -> Boolean): MediaResult = onMain {
-        if (!allowed()) return@onMain MediaResult(Surface.UNKNOWN, "Transition cancelled")
-        val page = inspect(mode)
-        when (page.surface) {
-            Surface.READY -> MediaResult(Surface.READY, "Ready")
-            Surface.HOME -> {
-                val selected = page.nodes.firstOrNull { tab(it, mode) }
-                if (navigate && selected != null && allowed() && click(selected, mode))
-                    MediaResult(Surface.HOME, "Opening ${mode.title}")
-                else MediaResult(Surface.HOME, "Waiting for short-video surface")
-            }
-            Surface.BLOCKED -> MediaResult(Surface.BLOCKED, "Phone needs human attention")
-            Surface.OTHER -> MediaResult(Surface.OTHER, "Media app is not foreground")
-            else -> MediaResult(page.surface, "Short-video surface not recognized")
-        }
+    fun probe(profile: ActivityProfile): MediaResult = onMain {
+        val surface=inspect(profile).surface
+        MediaResult(surface,when(surface) {
+            Surface.READY -> "Ready"
+            Surface.HOME -> "Ready-screen target not visible"
+            Surface.BLOCKED -> "App needs human attention"
+            Surface.OTHER -> "Selected app is not foreground"
+            else -> "App screen unavailable"
+        })
     }
-    fun perform(mode: ActivityMode, control: Control, allowed: () -> Boolean): MediaResult = onMain {
-        if (!allowed()) return@onMain MediaResult(Surface.UNKNOWN, "Action cancelled")
-        val page = inspect(mode)
-        if (page.surface != Surface.READY) return@onMain MediaResult(page.surface, "Media surface not ready")
-        if (control == Control.LIKE) {
-            val candidates = page.nodes.filter { likeCandidate(it, mode) }
-            // Never toggle an already-liked item or click an ambiguous/unlabelled control.
-            val button = candidates.firstOrNull { n ->
-                val text = labels(n)
-                !n.isSelected && !n.isChecked &&
-                    text.none { it.startsWith("unlike") || it.startsWith("remove like") || it == "liked" } &&
-                    text.any { it in setOf("like", "like video", "like this video") || it.startsWith("like this video,") }
-            }
-            if (button == null) return@onMain MediaResult(Surface.READY, "Like unavailable or already selected")
-            val sent = allowed() && click(button, mode)
-            return@onMain MediaResult(Surface.READY, if (sent) "Like requested" else "Like action not accepted", sent)
+    // Explicit owner-only inspection of UI controls in the selected foreground app.
+    // No content collection, password fields, or background app inspection.
+    fun targets(profile: ActivityProfile): JSONArray = onMain {
+        val page=inspect(profile)
+        if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain JSONArray()
+        val choices=page.nodes.filter { it.isVisibleToUser && !it.isPassword && !it.isEditable }
+            .filter { it.isClickable || it.viewIdResourceName != null }
+            .mapNotNull { n ->
+                val id=n.viewIdResourceName
+                val label=labels(n).firstOrNull()?.take(100)
+                val target=id?.let { "id:$it" } ?: label ?: return@mapNotNull null
+                if(target.length>180 || target.any { it.isISOControl() }) null
+                else JSONObject().put("target",target).put("label",label ?: id?.substringAfterLast('/') ?: target)
+            }.distinctBy { it.getString("target") }.take(80)
+        JSONArray(choices)
+    }
+    private fun step(profile: ActivityProfile,s: ActionStep,root: RootAccess,allowed: ()->Boolean): Boolean {
+        if(!allowed()) return false
+        if(s.kind==StepKind.WAIT) {
+            if(probe(profile).surface !in setOf(Surface.READY,Surface.HOME)) return false
+            Thread.sleep(s.duration.toLong()); return allowed()
         }
-        val b = page.bounds
-        if (b.width() < 100 || b.height() < 200) return@onMain MediaResult(Surface.UNKNOWN, "Invalid media viewport")
-        val x = b.left + b.width() * 0.42f
-        val upper = b.top + b.height() * 0.30f
-        val lower = b.top + b.height() * 0.75f
-        val next = control == Control.NEXT
-        val path = Path().apply { moveTo(x, if (next) lower else upper); lineTo(x, if (next) upper else lower) }
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 180)).build()
-        val sent = allowed() && dispatchGesture(gesture, null, null)
-        MediaResult(Surface.READY, if (sent) "Navigation requested" else "Navigation not accepted", sent)
+        if(s.kind==StepKind.KEY) {
+            return probe(profile).surface in setOf(Surface.READY,Surface.HOME) && allowed() && root.key(s.key).ok
+        }
+        val done=CountDownLatch(1); val success=AtomicBoolean()
+        val started=onMain {
+            if(!allowed()) return@onMain false
+            val page=inspect(profile)
+            if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain false
+            if(s.kind==StepKind.CLICK) {
+                val nodes=page.nodes.filter { matches(it,s.target) }
+                // Ambiguous labels must be refined by the owner, not guessed.
+                return@onMain nodes.size==1 && allowed() && click(nodes.single(),profile)
+            }
+            val b=page.bounds
+            if(b.width()<50 || b.height()<50) return@onMain false
+            fun x(v:Int)=b.left+b.width()*v/100f
+            fun y(v:Int)=b.top+b.height()*v/100f
+            val path=Path().apply {
+                moveTo(x(s.x),y(s.y))
+                if(s.kind==StepKind.SWIPE) lineTo(x(s.toX),y(s.toY))
+            }
+            val duration=if(s.kind==StepKind.TAP) 60L else s.duration.toLong()
+            val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration)).build()
+            allowed() && dispatchGesture(gesture,object: GestureResultCallback() {
+                override fun onCompleted(description: GestureDescription?) { success.set(true); done.countDown() }
+                override fun onCancelled(description: GestureDescription?) { done.countDown() }
+            },main)
+        }
+        return started && (s.kind==StepKind.CLICK || (done.await(s.duration+2000L,TimeUnit.MILLISECONDS) && success.get() && allowed()))
+    }
+    fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean): MediaResult {
+        var dispatched=false
+        for(s in steps) {
+            if(!allowed()) return MediaResult(Surface.UNKNOWN,"Action cancelled",dispatched)
+            if(!step(profile,s,root,allowed)) {
+                val state=probe(profile)
+                return MediaResult(state.surface,"Action stopped: ${state.message}. Check configured target or gesture.",dispatched)
+            }
+            if(s.kind!=StepKind.WAIT) dispatched=true
+            if(s.kind==StepKind.CLICK || s.kind==StepKind.KEY) Thread.sleep(180)
+        }
+        val state=probe(profile)
+        return MediaResult(state.surface,if(steps.isEmpty()) "No action assigned" else "Configured action completed",dispatched,completed=true)
+    }
+    fun perform(profile: ActivityProfile,control: Control,root: RootAccess,allowed: ()->Boolean): MediaResult {
+        val state=probe(profile)
+        if(state.surface!=Surface.READY) return state
+        return runSequence(profile,profile.buttons[control].orEmpty(),root,allowed)
     }
 }

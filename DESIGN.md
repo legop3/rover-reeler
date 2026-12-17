@@ -18,7 +18,7 @@ The initial target is a OnePlus 6 running LineageOS with no screen lock. Do not 
 | YouTube Shorts | Next short | Like | Previous short |
 | Photo Booth | Next effect | Take photo | Previous effect |
 
-Design for multiple activities from the beginning. Other short-form video applications should be easy to support through the same media adapter architecture. Games, soundboards, jukeboxes, virtual pets and other native activities are future possibilities, not initial-release requirements. Do not build a general-purpose automation platform, scripting engine, plugin marketplace or input remapper.
+External activities are owner-created, editable profiles for any installed launchable Android application. Instagram and YouTube are removable example profiles, never hardcoded runtime adapters. Each profile has an enabled flag, name, unique recreational chat command, app, optional readiness target and startup navigation, three bounded physical action sequences and per-button sound choices. Adding a profile never requires an APK rebuild. Native activities such as Photo Booth use the same lifecycle. Games, soundboards, jukeboxes, virtual pets and other native activities are future possibilities, not initial-release requirements. Do not build a general-purpose automation platform, scripting engine, plugin marketplace or input remapper.
 
 ## Architecture
 
@@ -26,7 +26,7 @@ Use a native Kotlin Android application with mandatory root access. There is one
 
 A single appliance core owns persistent configuration, state, activity lifecycle, foreground ownership, maintenance, input routing and display behavior. Each activity implements a common contract for activation, deactivation, readiness, recovery, three-button actions, settings and status. Media adapters and native activities share the same contract.
 
-Shared services own root operations, input devices, display/power, camera, audio, networking, uploads, storage, health monitoring and diagnostics. Avoid competing mechanisms for the same resources.
+One persistent privileged subprocess owns evdev discovery/grabs and fixed root operations for the entire service lifetime; never start su on each scan or action. Shared services own display/power, camera, audio, networking, uploads, storage, health monitoring and diagnostics. Avoid competing mechanisms for the same resources.
 
 Physical input, recreational MRR commands and administration requests enter through separate, appropriate core operations. Only actual physical input triggers the recreational three-button actions. Switching activities is a coordinated lifecycle transition, not simply launching another Android application.
 
@@ -53,9 +53,9 @@ Everything runs on the phone. No companion server, Key Mapper, Tasker, persisten
 - Provide a small persistent human-touchable floating maintenance button over the active application, including external media apps. Entering maintenance releases input interception and suspends automatic foreground restoration and appliance-managed inactivity so a human can operate Android normally. Provide an obvious resume control.
 - Maintenance is also available through the administration interface. Remote desktop input and maintenance must not compete with appliance automation.
 
-## Short-form media adapters
+## Configurable external app activities
 
-Use ordinary Android UI interaction mechanisms, including input injection and UI/accessibility inspection as appropriate. Navigate to the intended short-form surface, observe readiness and execute one requested physical action. Prefer semantic UI elements and resource IDs where reliable; use resolution-independent gestures where needed.
+Use ordinary Android UI interaction mechanisms. The owner selects installed apps from the launcher inventory, inspects visible controls, defines an optional exact readiness target, and configures startup navigation and each physical button. Support bounded named UI clicks, relative taps/swipes, navigation/media keys and waits. Startup is limited to named navigation controls and waits; no background button-action execution or repeated engagement. Check foreground ownership before each step. Navigate to the configured surface, observe readiness and execute one requested physical action sequence. Prefer semantic UI elements and resource IDs where reliable; use resolution-independent gestures where needed.
 
 Design intuitive behavior rather than porting the old Key Mapper macros literally. Report missing or unsupported apps, failed navigation and unavailable content clearly.
 

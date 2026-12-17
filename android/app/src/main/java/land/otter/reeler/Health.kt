@@ -54,9 +54,9 @@ class HealthTracker {
     }
 }
 
-fun publicCommand(text: String, name: String): String? {
+fun publicCommand(text: String, name: String, activities: Set<String> = emptySet()): String? {
     val words = text.trim().lowercase(java.util.Locale.ROOT).split(Regex("\\s+"))
     if (words.firstOrNull() != name || words.size > 2) return null
     val command = words.getOrElse(1) { "help" }
-    return command.takeIf { it in setOf("help", "status", "modes", "instagram", "youtube", "stats") }
+    return command.takeIf { it in (setOf("help", "status", "modes", "stats") + activities) }
 }

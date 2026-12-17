@@ -18,12 +18,14 @@ data class Config(
     val armed: Boolean = false,
     val idleSeconds: Int = 120,
     val feedback: Boolean = true,
-    val bindings: Map<Control, Binding> = emptyMap()
+    val bindings: Map<Control, Binding> = emptyMap(),
+    val profiles: List<ActivityProfile> = ActivityProfile.examples()
 ) {
     fun json() = JSONObject().apply {
         put("server", server); put("nickname", nickname); put("command", command)
         put("alerts", alerts); put("lowBattery", lowBattery); put("criticalBattery", criticalBattery)
         put("hotBattery", hotBattery); put("overlay", overlay)
+        put("profiles", org.json.JSONArray(profiles.map { it.json() }))
         put("activity", activity); put("armed", armed); put("idleSeconds", idleSeconds); put("feedback", feedback)
         put("bindings", JSONObject().apply { bindings.forEach { (control, binding) -> put(control.name, binding.json()) } })
     }
@@ -46,8 +48,8 @@ data class Config(
             val hot = j.optInt("hotBattery", 45)
             require(critical in 1..30 && low in 2..80 && critical < low) { "Critical battery threshold must be below the low threshold" }
             require(hot in 35..60) { "Battery temperature threshold must be 35 to 60 °C" }
-            val activity = j.optString("activity", "instagram")
-            require(activity in listOf("instagram", "youtube")) { "Unknown activity" }
+            val profiles = ActivityProfile.parseList(j.optJSONArray("profiles"))
+            val activity = j.optString("activity", "instagram").takeIf { id -> profiles.any { it.id == id } } ?: profiles.firstOrNull()?.id.orEmpty()
             val idle = j.optInt("idleSeconds", 120)
             require(idle in 15..86400) { "Idle timeout must be 15 to 86400 seconds" }
             val bindings = mutableMapOf<Control, Binding>()
@@ -57,7 +59,7 @@ data class Config(
             require(bindings.values.map { it.device to it.input }.distinct().size == bindings.size) { "Each physical control must be unique" }
             return Config(server, nickname, command, j.optBoolean("alerts", true), low, critical, hot,
                 j.optBoolean("overlay", true), activity, j.optBoolean("armed", false), idle,
-                j.optBoolean("feedback", true), bindings.toMap())
+                j.optBoolean("feedback", true), bindings.toMap(), profiles)
         }
     }
 }

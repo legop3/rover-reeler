@@ -1,48 +1,118 @@
 package land.otter.reeler
 
+import android.content.Context
+import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
-/** Only fixed, internal operations are allowed. There is no web-to-shell bridge. */
-class RootAccess(private val packageName: String) {
+/** One root grant per service lifetime. The native broker owns every grab and
+ * accepts only typed fixed operations over the private subprocess pipes. */
+class RootAccess(context: Context) : AutoCloseable {
     data class Result(val ok: Boolean, val message: String)
-    private fun execute(command: String, seconds: Long = 30): Result {
-        var process: Process? = null
-        return try {
-            val child = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-            process = child
-            if (!child.waitFor(seconds, TimeUnit.SECONDS)) {
-                child.destroyForcibly()
-                Result(false, "Root request timed out. Check your root manager.")
-            } else {
-                // These fixed commands have small outputs. Never pass user data as a command.
-                val output = child.inputStream.bufferedReader().use { it.readText().trim() }.take(400)
-                Result(child.exitValue() == 0, output)
+    data class Reply(val code: Int, val rows: List<String>)
+    private data class Request(val future: CompletableFuture<Reply> = CompletableFuture(), val rows: MutableList<String> = ArrayList())
+    private data class Listener(val press: (InputCode) -> Unit, val stopped: () -> Unit)
+    private val helper = File(context.applicationInfo.nativeLibraryDir, "libreeler_input.so")
+    private val sequence = AtomicInteger()
+    private val requests = ConcurrentHashMap<Int, Request>()
+    private val listeners = ConcurrentHashMap<Int, Listener>()
+    @Volatile private var process: Process? = null
+    private val mutex = Any()
+    val alive: Boolean get() = process?.isAlive == true
+
+    private fun open() = synchronized(mutex) {
+        if (alive) return@synchronized
+        if (process != null) disconnect()
+        check(helper.canExecute() && !helper.absolutePath.contains("'")) { "Native root broker unavailable" }
+        val child = ProcessBuilder("su", "-c", "exec '${helper.absolutePath}' serve").redirectErrorStream(true).start()
+        process = child
+        Thread({
+            try {
+                child.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (process !== child) return@forEach
+                        val parts = line.split(' ', limit = 3)
+                        val id = parts.getOrNull(1)?.toIntOrNull() ?: return@forEach
+                        val value = parts.getOrNull(2) ?: ""
+                        when (parts[0]) {
+                            "D" -> requests[id]?.rows?.add(value)
+                            "R" -> requests.remove(id)?.let { it.future.complete(Reply(value.toIntOrNull() ?: 1, it.rows.toList())) }
+                            "P" -> {
+                                val p = value.split(' ')
+                                val code = runCatching { InputCode(p[0].toInt(),p[1].toInt(),p[2].toInt()) }.getOrNull()
+                                if (code != null) listeners[id]?.press?.invoke(code)
+                            }
+                            "X" -> listeners.remove(id)?.stopped?.invoke()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // EOF or broken pipe is a lost root session, not a new permission request.
+            } finally {
+                synchronized(mutex) { if (process === child) disconnect() }
             }
-        } catch (e: Exception) {
-            Result(false, e.message ?: "Root is unavailable")
-        } finally { process?.destroy() }
+        }, "reeler-root-broker").apply { isDaemon = true }.start()
     }
-    fun check(): Result {
-        val result = execute("id -u")
-        return if (result.ok && result.message == "0") Result(true, "Root granted")
-        else Result(false, result.message.ifBlank { "Root access denied" })
+    private fun disconnect() {
+        val old = process; process = null
+        runCatching { old?.outputStream?.close() }; old?.destroy()
+        requests.values.forEach { it.future.completeExceptionally(IllegalStateException("Root session disconnected")) }
+        requests.clear()
+        val callbacks = listeners.values.toList(); listeners.clear()
+        callbacks.forEach { it.stopped() }
     }
-    fun allowMediaAccess(): Result {
-        require(packageName.matches(Regex("[a-zA-Z0-9_.]+")))
-        val service = "$packageName/$packageName.MediaAccess"
-        // Keep other enabled accessibility services intact. No global security changes.
-        return execute("old=\$(settings get secure enabled_accessibility_services); " +
-            "case \":\$old:\" in *:\'$service\':*|*:\'$packageName/.MediaAccess\':*) ;; *) " +
-            "if [ -z \"\$old\" ] || [ \"\$old\" = null ]; then old='$service'; " +
-            "else old=\"\$old:$service\"; fi; " +
-            "settings put secure enabled_accessibility_services \"\$old\" || exit 1;; esac; " +
-            "settings put secure accessibility_enabled 1", 10)
+    private fun submit(command: String): Pair<Int, Request> = synchronized(mutex) {
+        val p = process ?: error("Root session not connected")
+        check(p.isAlive) { "Root session disconnected" }
+        check(command.matches(Regex("[a-zA-Z0-9_./ -]+")))
+        val id = sequence.incrementAndGet()
+        val request = Request()
+        requests[id] = request
+        try { p.outputStream.write("$id $command\n".toByteArray(Charsets.US_ASCII)); p.outputStream.flush() }
+        catch(e: Exception) { requests.remove(id); disconnect(); throw e }
+        id to request
     }
-    fun screen(on: Boolean): Result = execute("input keyevent " + if (on) "224" else "223", 5)
-    fun launch(mode: ActivityMode): Result =
-        execute("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${mode.packageId}", 8)
-    fun allowOverlay(): Result {
-        require(packageName.matches(Regex("[a-zA-Z0-9_.]+")))
-        return execute("cmd appops set $packageName SYSTEM_ALERT_WINDOW allow", 10)
+    fun request(command: String, seconds: Long = 8): Reply {
+        val (id, request) = submit(command)
+        return try { request.future.get(seconds, TimeUnit.SECONDS) }
+        catch (e: Exception) { synchronized(mutex) { disconnect() }; throw e }
+        finally { requests.remove(id) }
     }
+    private fun execute(command: String): Result = try {
+        val reply = request(command)
+        Result(reply.code == 0, if (reply.code == 0) "OK" else "$command failed (${reply.code})")
+    } catch (e: Exception) { Result(false, e.message ?: "Root operation failed") }
+    fun check(): Result = try {
+        open()
+        val reply = request("check", 30)
+        if (reply.code == 0) Result(true,"Root granted") else { close(); Result(false,"Root denied") }
+    } catch (e: Exception) { close(); Result(false,e.message ?: "Root unavailable") }
+    fun allowOverlay() = execute("overlay")
+    fun allowMediaAccess() = execute("accessibility")
+    fun screen(on: Boolean) = execute(if (on) "screen on" else "screen off")
+    fun launch(profile: ActivityProfile) = execute("launch ${profile.packageId}")
+    fun key(code: Int) = execute("key $code")
+    fun grab(device: ControllerDevice, ready: () -> Unit, press: (InputCode) -> Unit, stopped: () -> Unit): Int {
+        val token = sequence.incrementAndGet()
+        listeners[token] = Listener(press, stopped)
+        try {
+            val (id, req) = submit("grab $token ${device.path} ${device.id}")
+            req.future.whenComplete { reply, failure ->
+                if (failure != null || reply.code != 0) listeners.remove(token)?.stopped?.invoke()
+                else if (listeners.containsKey(token)) ready()
+                requests.remove(id)
+            }
+            return token
+        } catch(e: Exception) { listeners.remove(token); throw e }
+    }
+    fun release(token: Int) {
+        listeners.remove(token)
+        runCatching {
+            val (id, req) = submit("release $token")
+            req.future.whenComplete { _, _ -> requests.remove(id) }
+        }
+    }
+    override fun close() = synchronized(mutex) { disconnect() }
 }

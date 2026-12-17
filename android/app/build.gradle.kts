@@ -49,8 +49,8 @@ android {
         applicationId = "land.otter.reeler"
         minSdk = 28
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0-dev"
+        versionCode = 3
+        versionName = "0.3.0-dev"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

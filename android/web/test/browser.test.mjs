@@ -18,7 +18,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       accessibility: true, stats: '0 accepted physical presses', ready: false,
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
-      available: [{id:'instagram',title:'Instagram Reels',installed:true},{id:'youtube',title:'YouTube Shorts',installed:true}] } };
+      apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
   let saves = 0, checks = 0;
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
@@ -45,7 +45,12 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         }
         if (data.operation === 'select') {
           state.station.activity = data.activity;
-          state.station.title = 'YouTube Shorts';
+          state.station.title = state.station.available.find(p=>p.id===data.activity).title;
+        }
+        if(data.operation==='saveProfile'){
+          assert.equal(data.profile.packageId,'org.example.arcade');
+          assert.equal(data.profile.buttons.NEXT[0].kind,'KEY');
+          state.station.available.push({...data.profile,installed:true,available:true});
         }
         res.end(JSON.stringify(state)); return;
       }
@@ -81,6 +86,14 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button', { name: 'Activities', exact: true }).click();
     await page.getByRole('button', { name: 'Select activity', exact: true }).last().click();
     await page.getByText('YouTube Shorts: Maintenance', { exact: true }).waitFor();
+    await page.getByRole('button',{name:'Add activity',exact:true}).click();
+    await page.getByLabel('Activity name',{exact:true}).fill('Arcade');
+    await page.getByLabel('Chat command',{exact:true}).fill('arcade');
+    await page.getByLabel('Android app',{exact:true}).selectOption('org.example.arcade');
+    await page.getByRole('button',{name:'Add step',exact:true}).nth(1).click();
+    await page.getByLabel('Step 1',{exact:true}).selectOption('KEY');
+    await page.getByRole('button',{name:'Save activity',exact:true}).click();
+    await page.getByText('Chat: reeler arcade',{exact:true}).waitFor();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const nickname = page.getByLabel('Bot nickname');
     await nickname.fill('New station');
