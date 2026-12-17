@@ -41,7 +41,7 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
       - name: Run unit tests and build APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
       - name: Install browser for UI integration tests
         working-directory: android/web
         run: npx playwright install --with-deps chromium
@@ -50,13 +50,22 @@ jobs:
         run: npm test
       - name: Verify bundled UI inside APK
         run: |
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F 'assets/web/index.html'
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F 'assets/web/app.js'
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F 'assets/web/style.css'
+          for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
+            unzip -l "$apk" | grep -F 'assets/web/index.html'
+            unzip -l "$apk" | grep -F 'assets/web/app.js'
+            unzip -l "$apk" | grep -F 'assets/web/style.css'
+          done
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
-          name: rover-reeler-development-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: rover-reeler-unsigned-apk
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: rover-reeler-pr-test-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
@@ -68,34 +77,46 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     concurrency:
-      group: android-release-${{ github.sha }}
+      group: android-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;35.0.0
       - uses: actions/download-artifact@v4
         with:
-          name: rover-reeler-development-apk
-          path: dist
-      - name: Publish Android development APK
+          name: rover-reeler-unsigned-apk
+          path: unsigned
+      - name: Sign and verify APK using persistent release identity
+        env:
+          REELER_ANDROID_KEYSTORE: ${{ secrets.REELER_ANDROID_KEYSTORE }}
+          REELER_ANDROID_KEY_PASSWORD: ${{ secrets.REELER_ANDROID_KEY_PASSWORD }}
+          REELER_ANDROID_CERT_SHA256: ${{ vars.REELER_ANDROID_CERT_SHA256 }}
+        run: bash android/scripts/sign-apk.sh unsigned/app-release-unsigned.apk dist/rover-reeler.apk
+      - name: Publish signed Android development APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="android-${GITHUB_SHA}"
-          test -s dist/app-debug.apk
-          mv dist/app-debug.apk dist/rover-reeler.apk
+          test -s dist/rover-reeler.apk
           (cd dist && sha256sum rover-reeler.apk > SHA256SUMS)
           if gh release view "$tag" --json assets,isDraft > /tmp/release.json 2>/dev/null; then
-            jq -e '.isDraft == false and ([.assets[].name] | sort == ["SHA256SUMS","rover-reeler.apk"])' /tmp/release.json
+            jq -e '.isDraft == false and ([.assets[].name] | sort == ["SHA256SUMS","SIGNER-SHA256","rover-reeler.apk"])' /tmp/release.json
             echo "Android release already exists with the expected assets; leaving it unchanged."
             exit 0
           fi
-          gh release create "$tag" dist/rover-reeler.apk dist/SHA256SUMS \
+          gh release create "$tag" dist/rover-reeler.apk dist/SHA256SUMS dist/SIGNER-SHA256 \
             --target "$GITHUB_SHA" \
             --title "Android development build (${GITHUB_SHA:0:12})" \
-            --notes "Development APK for testing Rover Reeler. Not a completed appliance or production-signed release. The APK is debug-signed; upgrading between CI builds may require uninstalling the old build and losing its settings until persistent signing is configured. See android/README.md for the current implementation status." \
+            --notes "Development APK for testing Rover Reeler, signed with the persistent project key. Upgrades from this signing identity retain configuration; older debug-signed builds require a one-time migration. See android/README.md for installation and implementation status." \
             --latest

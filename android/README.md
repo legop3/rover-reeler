@@ -14,13 +14,42 @@ The first development milestone is the root-required setup and monitoring servic
 
 ## Not yet implemented
 
-The activity lifecycle, controller learning and interception, actual media actions, inactivity sleep/wake, controller assignment alerts, Photo Booth, upload sharing, full maintenance mode, remote desktop, backup/restore UI and complete release/upgrade signing process remain future implementation work as specified in DESIGN.md. Do not disable your working input mapper yet.
+The activity lifecycle, controller learning and interception, actual media actions, inactivity sleep/wake, controller assignment alerts, Photo Booth, upload sharing, full maintenance mode, remote desktop, backup/restore UI remain future implementation work as specified in DESIGN.md. Do not disable your working input mapper yet.
 
 ## Development installation
 
-Download `rover-reeler.apk` from the [latest Android development release](https://github.com/legop3/rover-reeler/releases/latest). A successful main-branch Android build publishes the APK and SHA256SUMS under an immutable `android-<commit SHA>` tag. Pull requests build and test without publishing. Firmware releases use separate tags. Install on the rooted phone, open Rover Reeler and grant the root manager request. Configure the MRR server origin, nickname and command name. The Overview shows the phone's LAN addresses. The app and remote browser share the same interface.
+Download `rover-reeler.apk` from the [latest Android development release](https://github.com/legop3/rover-reeler/releases/latest). A successful main-branch Android build publishes the APK, SHA256SUMS and SIGNER-SHA256 under an immutable `android-<commit SHA>` tag. Pull requests build and test without publishing. Firmware releases use separate tags. Install on the rooted phone, open Rover Reeler and grant the root manager request. Configure the MRR server origin, nickname and command name. The Overview shows the phone's LAN addresses. The app and remote browser share the same interface.
 
-The CI development APK uses the runner's debug signing key. Different builds may not be upgrade-compatible; do not rely on preserving settings across CI APK upgrades until persistent release signing is configured. Local Gradle builds using the same debug keystore can be upgraded normally. The published APKs are development builds, not production-signed releases.
+Published APKs are signed with the persistent project certificate. Main builds fail publication if signing secrets are missing or if the resulting certificate differs from the configured fingerprint. PR test artifacts and local debug builds use a debug key and are not upgrade-compatible with published APKs. Releases are still development builds, despite using persistent signing.
+
+### One-time signing setup (repository owner)
+
+Install GitHub CLI, a JDK (keytool) and OpenSSL, authenticate with `gh auth login`, then run from the repository root:
+
+```sh
+bash android/scripts/setup-signing.sh
+gh workflow run android.yml --ref main
+```
+
+The script generates a private PKCS12 key and password outside the checkout, sets the two Actions secrets directly and pins the public certificate digest in a repository variable. Back up both private files securely. It refuses accidental key rotation; loss of the key prevents normal APK upgrades. Never commit the private key or password. Subsequent builds sign only in the trusted main publication job. `SIGNER-SHA256` is published alongside the APK.
+
+### Migrating the earlier debug APK
+
+Android cannot replace an installed APK signed by a different key. Before uninstalling an earlier CI debug build, use the running phone's web interface to record settings, or export them from a trusted LAN computer (replace PHONE_IP with the phone's actual address):
+
+```sh
+curl -fsS http://PHONE_IP:8080/api/state | jq -e '.config' > reeler-config.json
+```
+
+After installing the first persistently signed APK, open the app, grant root again, then restore the exported settings:
+
+```sh
+curl -fsS http://PHONE_IP:8080/api/config \
+  -H 'Content-Type: application/json' -H 'X-Reeler-Request: 1' \
+  --data-binary @reeler-config.json
+```
+
+The backup covers the existing appliance configuration, not event history or browser-local theme preferences. Future updates signed with the same certificate can be installed over the existing app without losing settings.
 
 Local build with JDK 17, Gradle 8.9, Node.js 22.13+, npm, Git and Android SDK platform 35. Gradle builds the frontend automatically, fetching only the pinned upstream MRR web UI source and bundling the generated assets into the APK:
 
