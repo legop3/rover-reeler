@@ -6,13 +6,22 @@ import org.junit.Test
 class ChatPresentationTest {
     private val profile=ActivityProfile("arcade","Arcade","org.example.arcade",
         buttons=mapOf(Control.NEXT to listOf(ActionStep(StepKind.SWIPE)),Control.LIKE to listOf(ActionStep(StepKind.CLICK,"Play"))))
-    @Test fun helpIncludesActualConfiguredCommandsAndControls() {
-        val help=ChatPresentation.help("station",profile,"Arcade: Ready",listOf(ChatActivity(profile,true)))
-        assertTrue(help.contains("station arcade - Arcade (selected)"))
-        assertTrue(help.contains("Front left: Swipe up"))
-        assertTrue(help.contains("Front right: Click Play"))
-        assertTrue(help.contains("Side: Not assigned"))
-        assertTrue(help.contains("drive up"))
+    @Test fun helpIsOnlyTheConciseCommandDirectory() {
+        val photo=ActivityProfile("photo","Photo Booth","",kind=ActivityKind.PHOTO_BOOTH)
+        val disabled=profile.copy(id="disabled",enabled=false)
+        val help=ChatPresentation.help("station",listOf(ChatActivity(profile,false,"App not installed"),
+            ChatActivity(photo,true),ChatActivity(disabled,true)))
+        assertEquals("Reeler\nDrive up to the phone and use the buttons.\n\n"+
+            "station arcade - Arcade\nstation photo - Photo Booth\n"+
+            "station status - Availability\nstation stats - Statistics",help)
+        assertEquals("Reeler\nDrive up to the phone and use the buttons.\n\n"+
+            "station status - Availability\nstation stats - Statistics",ChatPresentation.help("station",emptyList()))
+    }
+    @Test fun physicalControlDescriptionsRemainAvailableSeparately() {
+        val controls=ChatPresentation.controls(profile)
+        assertTrue(controls.contains("Front left: Swipe up"))
+        assertTrue(controls.contains("Front right: Click Play"))
+        assertTrue(controls.contains("Side: Not assigned"))
     }
     @Test fun selectionExplainsMaintenanceSleepAndAlreadyReady() {
         assertTrue(ChatPresentation.selected("Arcade",true,true,false,true,null).contains("Resume appliance"))

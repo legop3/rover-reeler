@@ -150,7 +150,7 @@ internal class Station(
         }
         return "${m.title}: $state (${activeControls()}/3 physical controls active)"
     }
-    fun chatHelp()=ChatPresentation.help(config().command,mode(),chatStatus(),activities())
+    fun chatHelp()=ChatPresentation.help(config().command,activities())
     private fun finishChatRequest(message:String):Boolean {
         if(chatRequested!=mode().id)return false
         chatRequested=null;announce(message);return true

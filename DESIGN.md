@@ -94,7 +94,7 @@ No punctuation prefix. Commands are case-insensitive and match the configured co
 | Chat message | Behavior |
 | --- | --- |
 | reeler | Current activity and available commands |
-| reeler help | Explain the station and physical controls |
+| reeler help | Brief activity command directory |
 | reeler modes | List enabled activities |
 | reeler instagram | Select Instagram Reels |
 | reeler youtube | Select YouTube Shorts |
@@ -102,7 +102,7 @@ No punctuation prefix. Commands are case-insensitive and match the configured co
 | reeler status | Report activity, health and availability |
 | reeler stats | Report usage statistics |
 
-Only enabled/available activities can be selected. Responses reflect actual success or failure, not merely receipt. Help lists configured commands and the selected profile's physical button actions. Active switches acknowledge preparation and announce verified readiness or failure; repeated ready selections do not restart the app. In maintenance the response explicitly directs the operator to Resume appliance, without allowing public chat to exit maintenance. Coordinate simultaneous requests through the activity manager.
+Only enabled/available activities can be selected. Responses reflect actual success or failure, not merely receipt. Help lists enabled activity commands and the status/stats commands without diagnostic details; explicit status, modes and selection responses retain operational information. Active switches acknowledge preparation and announce verified readiness or failure; repeated ready selections do not restart the app. In maintenance the response explicitly directs the operator to Resume appliance, without allowing public chat to exit maintenance. Coordinate simultaneous requests through the activity manager.
 
 No administrative chat commands, configuration editing, reboot, arbitrary app launching, remote shell or simulated button presses. Public activity selection is recreational, not administration. Rovers must physically visit the device to participate.
 

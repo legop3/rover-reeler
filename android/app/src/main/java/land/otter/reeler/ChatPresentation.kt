@@ -27,11 +27,18 @@ internal object ChatPresentation {
                 (if(!a.available)" [Unavailable: ${a.reason}]" else "")
         }
     }
-    fun help(prefix:String,profile:ActivityProfile,status:String,activities:List<ChatActivity>):String =
-        "Rover Reeler: drive up to the phone and use its three physical buttons.\n"+
-        status+"\n"+(if(profile.packageId.isNotBlank()||profile.kind!=ActivityKind.EXTERNAL)controls(profile)+"\n" else "")+
-        modes(prefix,activities,profile.id)+"\n"+
-        "$prefix status - availability and battery\n$prefix stats - station usage\n$prefix help - this guide"
+    // Help is a command directory, not a live diagnostic report. Status,
+    // modes and selection responses retain their operational information.
+    fun help(prefix:String,activities:List<ChatActivity>):String = buildList {
+        add("Reeler")
+        add("Drive up to the phone and use the buttons.")
+        add("")
+        activities.filter { it.profile.enabled }.forEach { a ->
+            add("$prefix ${a.profile.id} - ${a.profile.title}")
+        }
+        add("$prefix status - Availability")
+        add("$prefix stats - Statistics")
+    }.joinToString("\n")
     fun readyMessage(title:String,activeControls:Int):String = if(activeControls==3)
         "$title is ready. Drive up and use the physical buttons."
         else "$title is open, but only $activeControls/3 physical controls are active. The operator may need to check the controller."
