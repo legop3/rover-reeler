@@ -21,6 +21,7 @@ class MainActivity : Activity() {
 
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
+            settings.userAgentString = settings.userAgentString + " RoverReelerLocal"
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             // Browser-local theme preferences; appliance settings remain server-owned.

@@ -160,6 +160,7 @@ class RootAccess(private val context: Context) : AutoCloseable {
             ?: return Result(false,"No launchable activity found for ${profile.title}")
         return execute("launch ${component.flattenToString()}")
     }
+    fun returnToEditor()=execute("editor")
     fun tap(x:Int,y:Int)=execute("tap $x $y")
     fun swipe(x:Int,y:Int,toX:Int,toY:Int,ms:Int)=execute("swipe $x $y $toX $toY $ms")
     fun desktopKey(code:Int)=execute("desktopkey $code")

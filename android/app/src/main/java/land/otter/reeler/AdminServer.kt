@@ -39,7 +39,8 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                 when (session.uri) {
                     "/api/config" -> response(Response.Status.OK, "application/json", core.save(body))
                     "/api/station" -> response(Response.Status.OK, "application/json", core.operate(body))
-                    "/api/desktop" -> response(Response.Status.OK, "application/json", core.desktop(body))
+                    "/api/desktop" -> response(Response.Status.OK, "application/json", core.desktop(body,
+                        (host=="127.0.0.1:$PORT" || host=="localhost:$PORT") && session.headers["user-agent"].orEmpty().contains("RoverReelerLocal")))
                     "/api/video" -> {
                         val stream=core.openVideo()
                         newChunkedResponse(Response.Status.OK,"video/h264",stream).apply {

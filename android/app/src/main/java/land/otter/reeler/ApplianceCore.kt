@@ -82,7 +82,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         if (alert && config.alerts && mrr.ready) mrr.send(message)
     }
     private fun stationChanged() { updateOverlay(); publish() }
-    fun enterMaintenance() { executor.execute { station.pause() } }
+    fun enterMaintenance() { executor.execute { if(!station.maintenance)station.pause() } }
     fun resumeFromOverlay() { executor.execute {
         runCatching { station.resume() }.onFailure { log(it.message ?: "Could not resume"); publish() }
     } }
@@ -111,14 +111,15 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         check(configError==null) { "Configuration needs recovery" }
         station.openVideo()
     }.get(5,TimeUnit.SECONDS)
-    fun desktop(raw:String):String {
-        val j=JSONObject(raw)
+    fun desktop(raw:String,localEditor:Boolean=false):String {
+        val j=JSONObject(raw).put("localEditor",localEditor)
         val result=CompletableFuture<JSONObject>()
         executor.execute {
             try { check(configError==null) { "Configuration needs recovery" }; station.desktop(j,result) }
             catch(e:Exception) { result.completeExceptionally(e) }
         }
-        return result.get(30,TimeUnit.SECONDS).toString()
+        val timeout=if(localEditor && j.optString("operation")=="teachPhysical")70L else 30L
+        return result.get(timeout,TimeUnit.SECONDS).toString()
     }
 
     fun retryRoot() { executor.execute { checkRoot() } }

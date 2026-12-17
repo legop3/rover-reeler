@@ -12,6 +12,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.FutureTask
@@ -129,12 +132,22 @@ class MediaAccess : AccessibilityService() {
     }
     /** Explicit one-shot teaching surface. No background touch monitoring,
      * no grabbing the touchscreen, and no recording of text or passwords. */
-    fun capturePhysicalGesture(profile:ActivityProfile,allowed:()->Boolean):ScreenGesture {
+    fun capturePhysicalGesture(profile:ActivityProfile,allowed:()->Boolean,prepare:Boolean=false):ScreenGesture {
         val result=CompletableFuture<ScreenGesture>()
         val wm=getSystemService(WindowManager::class.java)
-        val view=onMain {
+        var overlay:View?=null
+        fun remove() { overlay?.let { runCatching { wm.removeViewImmediate(it) } };overlay=null }
+        fun add(view:View,full:Boolean) {
+            remove()
+            val params=WindowManager.LayoutParams(if(full)-1 else -2,if(full)-1 else -2,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL }
+            wm.addView(view,params);overlay=view
+        }
+        fun arm() {
             check(allowed() && inspect(profile).surface in setOf(Surface.READY,Surface.HOME)) {
-                "Open the selected app on the phone first"
+                "Open the selected app and finish any human setup first"
             }
             val surface=TextView(this).apply {
                 text="Teach one tap or swipe"
@@ -149,7 +162,7 @@ class MediaAccess : AccessibilityService() {
                     MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL ->
                         result.completeExceptionally(IllegalStateException("Use one finger to teach a tap or swipe"))
                     MotionEvent.ACTION_UP -> {
-                        val swipe=kotlin.math.hypot(e.rawX-x,e.rawY-y)>20f
+                        val swipe=kotlin.math.hypot((e.rawX-x).toDouble(),(e.rawY-y).toDouble())>20.0
                         result.complete(ScreenGesture(x.roundToInt(),y.roundToInt(),
                             if(swipe)e.rawX.roundToInt() else x.roundToInt(),
                             if(swipe)e.rawY.roundToInt() else y.roundToInt(),
@@ -158,20 +171,36 @@ class MediaAccess : AccessibilityService() {
                 }
                 true
             }
-            wm.addView(surface,WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT))
-            surface
+            add(surface,true)
         }
         try {
-            val deadline=android.os.SystemClock.elapsedRealtime()+15000
+            onMain {
+                if(prepare) {
+                    val bar=LinearLayout(this).apply {
+                        orientation=LinearLayout.HORIZONTAL
+                        addView(Button(this@MediaAccess).apply {
+                            text="Record next touch"
+                            setOnClickListener {
+                                try { arm() }
+                                catch(e:Exception) { Toast.makeText(this@MediaAccess,e.message?:"Open the selected app",Toast.LENGTH_SHORT).show() }
+                            }
+                        })
+                        addView(Button(this@MediaAccess).apply {
+                            text="Cancel"
+                            setOnClickListener { result.completeExceptionally(IllegalStateException("Recording cancelled")) }
+                        })
+                    }
+                    add(bar,false)
+                } else arm()
+            }
+            val deadline=android.os.SystemClock.elapsedRealtime()+(if(prepare)45000 else 15000)
             while(allowed() && android.os.SystemClock.elapsedRealtime()<deadline) {
                 try { return result.get(200,TimeUnit.MILLISECONDS) }
                 catch(_:java.util.concurrent.TimeoutException) {}
             }
             error("No gesture recorded. Start teaching again and touch the phone.")
         } finally {
-            onMain { runCatching { wm.removeViewImmediate(view) } }
+            onMain { remove() }
             Thread.sleep(150)
         }
     }

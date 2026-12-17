@@ -304,6 +304,9 @@ static void command(char *line) {
     } else if (!strcmp(op,"launch") && fields==3 && component_ok(a)) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",a,NULL};
         result=run(req,args);
+    } else if (!strcmp(op,"editor") && fields==2) {
+        char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-n","land.otter.reeler/.MainActivity",NULL};
+        result=run(req,args);
     } else if (!strcmp(op,"video") && fields==4 && sscanf(a,"%u",&token)==1) {
         char height[16]={0};
         if(sscanf(line,"%*u %*s %*s %*s %15s",height)==1) result=start_video(token,b,height);

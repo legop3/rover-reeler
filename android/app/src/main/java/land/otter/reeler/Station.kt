@@ -155,6 +155,7 @@ class Station(
         check(!workerBusy) { "Phone is busy with another operation" }
         check(learning==null && testUntil<=now()) { "Finish controller learning or testing first" }
         val operation=j.getString("operation")
+        val localTeach=operation=="teachPhysical" && j.optBoolean("localEditor",false)
         val packageId=j.optString("packageId","")
         val selected=if(packageId.isNotBlank()) {
             refreshApps()
@@ -242,7 +243,14 @@ class Station(
                     "teach", "teachPhysical" -> {
                         val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
                         val app=selected ?: error("Choose an app")
-                        val demonstrated=if(operation=="teachPhysical") service.capturePhysicalGesture(app,allowed)
+                        if(localTeach) {
+                            if(service.probe(app).surface !in setOf(Surface.READY,Surface.HOME)) {
+                                check(allowed()) { "Maintenance ended" }
+                                val launch=root.launch(app);check(launch.ok){launch.message}
+                                Thread.sleep(400)
+                            }
+                        }
+                        val demonstrated=if(operation=="teachPhysical") service.capturePhysicalGesture(app,allowed,localTeach)
                             else gesture ?: error("Missing gesture")
                         val step=service.teachGesture(app,demonstrated,j.optBoolean("semantic",false))
                         val run=service.runSequence(app,listOf(step),root,allowed)
@@ -252,8 +260,10 @@ class Station(
                     else -> error("Unknown screen operation")
                 }.also { check(allowed()) { "Maintenance ended" } }
             }
+            val returnError=if(localTeach && allowed()) root.returnToEditor().let { if(it.ok)null else it.message } else null
             enqueue {
                 workerBusy=false
+                if(returnError!=null)event("Could not return to editor: "+returnError,false)
                 if(epoch!=token) result.completeExceptionally(IllegalStateException("Maintenance ended"))
                 else response.onSuccess { value ->
                     result.complete(value)
