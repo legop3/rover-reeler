@@ -134,7 +134,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     assert.equal(launches,1);
     const preview=page.locator('video[aria-label="Live phone screen"]');
     await preview.waitFor();
-    await page.waitForFunction(()=>document.querySelector('video[aria-label="Live phone screen"]')?.videoWidth>0);
+    try{await page.waitForFunction(()=>document.querySelector('video[aria-label="Live phone screen"]')?.videoWidth>0,undefined,{timeout:12000});}
+    catch(e){throw Error('H264 playback failed: '+JSON.stringify(await preview.evaluate(v=>({error:v.error?.message,src:v.currentSrc,ready:v.readyState,buffered:v.buffered.length,codec:MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')})))+'; '+(await page.locator('body').innerText()).slice(-2500)+'; JS: '+errors.join('; '),{cause:e});}
     const startTime=await preview.evaluate(v=>v.currentTime);
     await page.waitForFunction(t=>document.querySelector('video[aria-label="Live phone screen"]').currentTime>t+0.2,startTime);
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();

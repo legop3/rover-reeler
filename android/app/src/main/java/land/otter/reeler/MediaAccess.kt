@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CompletableFuture
@@ -53,7 +54,14 @@ class MediaAccess : AccessibilityService() {
         return labels(n).any { it.equals(target,ignoreCase=true) }
     }
     private fun inspect(profile: ActivityProfile): Page {
-        val root = rootInActiveWindow ?: return Page(Surface.UNKNOWN)
+        val active = rootInActiveWindow ?: return Page(Surface.UNKNOWN)
+        val activeWindow=windows.firstOrNull { it.id==active.windowId }
+        // An explicit teaching overlay can be the last touched window. Only
+        // resolve through our own overlay to the focused application.
+        val root=if(active.packageName?.toString()==packageName &&
+            activeWindow?.type in setOf(AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY,AccessibilityWindowInfo.TYPE_SYSTEM))
+            windows.firstOrNull { it.type==AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }?.root ?: active
+            else active
         val pkg = root.packageName?.toString()
         if(pkg != profile.packageId) return Page(if(pkg in setOf("com.android.permissioncontroller","com.google.android.permissioncontroller","com.android.systemui")) Surface.BLOCKED else Surface.OTHER)
         val nodes = ArrayList<AccessibilityNodeInfo>()
@@ -129,6 +137,42 @@ class MediaAccess : AccessibilityService() {
         val page=inspect(profile)
         check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup first" }
         targetAt(page,g.x,g.y,false) ?: error("This part of the screen has no unique UI control. Choose another, or use app-only readiness.")
+    }
+    /** Let the user prepare the target screen before testing a draft. */
+    fun confirmOnPhone(profile:ActivityProfile,allowed:()->Boolean,label:String) {
+        val result=CompletableFuture<Boolean>()
+        val wm=getSystemService(WindowManager::class.java)
+        val bar=onMain {
+            val view=LinearLayout(this).apply {
+                orientation=LinearLayout.HORIZONTAL
+                addView(Button(this@MediaAccess).apply {
+                    text=label
+                    setOnClickListener {
+                        if(allowed() && inspect(profile).surface in setOf(Surface.READY,Surface.HOME)) result.complete(true)
+                        else Toast.makeText(this@MediaAccess,"Open the selected app first",Toast.LENGTH_SHORT).show()
+                    }
+                })
+                addView(Button(this@MediaAccess).apply {
+                    text="Cancel"
+                    setOnClickListener { result.complete(false) }
+                })
+            }
+            wm.addView(view,WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL })
+            view
+        }
+        try {
+            val deadline=android.os.SystemClock.elapsedRealtime()+30000
+            while(allowed() && android.os.SystemClock.elapsedRealtime()<deadline) {
+                try { check(result.get(200,TimeUnit.MILLISECONDS)) { "Test cancelled" };return }
+                catch(_:java.util.concurrent.TimeoutException) {}
+            }
+            error("Test timed out or maintenance ended")
+        } finally {
+            onMain { runCatching { wm.removeViewImmediate(bar) } }
+            Thread.sleep(150)
+        }
     }
     /** Explicit one-shot teaching surface. No background touch monitoring,
      * no grabbing the touchscreen, and no recording of text or passwords. */

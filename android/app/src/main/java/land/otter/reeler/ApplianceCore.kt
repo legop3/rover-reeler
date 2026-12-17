@@ -118,7 +118,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             try { check(configError==null) { "Configuration needs recovery" }; station.desktop(j,result) }
             catch(e:Exception) { result.completeExceptionally(e) }
         }
-        val timeout=if(localEditor && j.optString("operation")=="teachPhysical")70L else 30L
+        val timeout=if(localEditor && j.optString("operation") in setOf("teachPhysical","readyPhysical","testAction"))90L else 30L
         return result.get(timeout,TimeUnit.SECONDS).toString()
     }
 

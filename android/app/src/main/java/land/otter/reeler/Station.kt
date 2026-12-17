@@ -155,7 +155,7 @@ class Station(
         check(!workerBusy) { "Phone is busy with another operation" }
         check(learning==null && testUntil<=now()) { "Finish controller learning or testing first" }
         val operation=j.getString("operation")
-        val localTeach=operation=="teachPhysical" && j.optBoolean("localEditor",false)
+        val localTeach=operation in setOf("teachPhysical","readyPhysical","testAction") && j.optBoolean("localEditor",false)
         val packageId=j.optString("packageId","")
         val selected=if(packageId.isNotBlank()) {
             refreshApps()
@@ -178,6 +178,14 @@ class Station(
             val allowed={ !closed && epoch==token }
             val response=runCatching {
                 check(allowed()) { "Maintenance ended" }
+                if(localTeach) {
+                    val app=selected ?: error("Choose an app")
+                    val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
+                    if(!power.isInteractive) { val wake=root.screen(true);check(wake.ok){wake.message};Thread.sleep(400) }
+                    if(service.probe(app).surface !in setOf(Surface.READY,Surface.HOME)) {
+                        val launch=root.launch(app);check(launch.ok){launch.message};Thread.sleep(400)
+                    }
+                }
                 when(operation) {
                     "wake" -> {
                         val r=root.screen(true); check(r.ok) { r.message }; JSONObject().put("message","Display wake requested")
@@ -226,9 +234,12 @@ class Station(
                         check(r.ok){r.message}
                         JSONObject().put("message",if(g.swipe) "Swipe sent" else "Tap sent")
                     }
-                    "readyTarget" -> {
+                    "readyTarget","readyPhysical" -> {
                         val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
-                        val target=service.teachReady(selected ?: error("Choose an app"),gesture ?: error("Missing point"))
+                        val app=selected ?: error("Choose an app")
+                        val point=if(operation=="readyPhysical")service.capturePhysicalGesture(app,allowed,localTeach) else gesture ?: error("Missing point")
+                        check(!point.swipe) { "Tap one distinctive control to identify the ready screen" }
+                        val target=service.teachReady(app,point)
                         JSONObject().put("target",target).put("message","Ready screen learned")
                     }
                     "testAction" -> {
@@ -236,20 +247,15 @@ class Station(
                         val app=selected ?: error("Choose an app")
                         val steps=ActionStep.sequence(j.getJSONArray("steps"))
                         check(steps.isNotEmpty()) { "Add an action first" }
+                        if(localTeach)service.confirmOnPhone(app,allowed,"Run test")
                         val run=service.runSequence(app,steps,root,allowed)
+                        if(localTeach)Thread.sleep(1600)
                         check(run.completed && run.dispatched) { run.message }
                         JSONObject().put("message","Test action completed")
                     }
                     "teach", "teachPhysical" -> {
                         val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
                         val app=selected ?: error("Choose an app")
-                        if(localTeach) {
-                            if(service.probe(app).surface !in setOf(Surface.READY,Surface.HOME)) {
-                                check(allowed()) { "Maintenance ended" }
-                                val launch=root.launch(app);check(launch.ok){launch.message}
-                                Thread.sleep(400)
-                            }
-                        }
                         val demonstrated=if(operation=="teachPhysical") service.capturePhysicalGesture(app,allowed,localTeach)
                             else gesture ?: error("Missing gesture")
                         val step=service.teachGesture(app,demonstrated,j.optBoolean("semantic",false))

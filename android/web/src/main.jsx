@@ -199,16 +199,29 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       setVideoStatus('Connecting');
       const node=video.current;
       if(!node)return;
-      if(!window.MediaSource){setVideoStatus('This browser does not support H.264 video playback');return;}
+      const source=window.MediaSource||window.WebKitMediaSource||window.ManagedMediaSource;
+      if(!source||!source.isTypeSupported('video/mp4; codecs="avc1.42E01E"')){setVideoStatus('This browser cannot decode H.264 video');return;}
       controller=new AbortController();
+      const signal=controller.signal;
+      let decoderError='';
       try{
+        // The first IDR and MP4 initialization segment must not reach JMuxer
+        // before sourceopen; otherwise it can discard the initialization segment.
+        await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>reject(Error('Media buffer did not open')),5000);
+          const abort=()=>{clearTimeout(timer);reject(new DOMException('Cancelled','AbortError'));};
+          signal.addEventListener('abort',abort,{once:true});
+          muxer=new JMuxer({node,mode:'video',flushingTime:0,maxDelay:250,fps:30,readFpsFromTrack:true,clearBuffer:true,
+            onReady:()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);resolve();},
+            onUnsupportedCodec:codec=>{decoderError='Unsupported video codec: '+codec;controller.abort();},
+            onError:error=>{decoderError='Video decoder: '+(error?.name||'buffer error');controller.abort();}});
+        });
+        if(!live||signal.aborted)return;
         const response=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json','X-Reeler-Request':'1'},body:'{}',signal:controller.signal});
         if(!response.ok){const error=await response.json();throw Error(error.error||'Video unavailable');}
         const token=Number(response.headers.get('X-Reeler-Stream'));
         if(!token||!response.body)throw Error('Invalid video stream');
         if(!live)return;
-        muxer=new JMuxer({node,mode:'video',flushingTime:0,maxDelay:150,fps:60,readFpsFromTrack:true,clearBuffer:true,
-          onError:()=>{if(live)controller.abort();}});
         setStream(token);
         setVideoStatus('Waiting for video');
         const reader=response.body.getReader();
@@ -221,7 +234,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
         }finally{reader.releaseLock();}
         if(live)throw Error('Video disconnected');
       }catch(e){
-        if(live)setVideoStatus(e.name==='AbortError'?'Reconnecting video':e.message);
+        if(live)setVideoStatus(decoderError||(e.name==='AbortError'?'Reconnecting video':e.message));
       }finally{
         cleanup();
         if(live)retry=setTimeout(connect,1000);
@@ -233,12 +246,12 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
   async function operation(body,after){
     if(!enabled||manual.current)return;
     manual.current=true;setWorking(true);onBusyChange?.(true);setMessage('');
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),localWebView&&body.operation==='teachPhysical'?75000:30000);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),localWebView?95000:30000);
     try{
       const result=await api('desktop',body,controller.signal);
       if(!alive.current)return;
       after?.(result);setMessage(result.message||'Done');
-      setStarted(true);
+      if(!localWebView)setStarted(true);
     }catch(e){if(alive.current)setMessage(e.name==='AbortError'?'Phone operation timed out':e.message);}
     finally{clearTimeout(timer);manual.current=false;if(alive.current){setWorking(false);onBusyChange?.(false);}}
   }
@@ -270,16 +283,17 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       {packageId&&!localWebView&&<Button disabled={!enabled||working} onClick={()=>operation({operation:'openApp',packageId})}>Open selected app</Button>}
       <Button disabled={!enabled||working} onClick={()=>operation({operation:'wake'})}>Wake screen</Button>
       {!localWebView&&<Button disabled={!enabled||working} onClick={()=>{setStarted(v=>!v);}}>{started?'Stop preview':'Start preview'}</Button>}
-      {!teaching&&[[4,'Back'],[3,'Home'],[187,'Recent apps']].map(([key,label])=><Button key={key} disabled={!enabled||working} onClick={()=>operation({operation:'desktopKey',key})}>{label}</Button>)}
+      {!localWebView&&!teaching&&[[4,'Back'],[3,'Home'],[187,'Recent apps']].map(([key,label])=><Button key={key} disabled={!enabled||working} onClick={()=>operation({operation:'desktopKey',key})}>{label}</Button>)}
     </div>
-    {teaching==='ready'?<Muted>Tap a distinctive control on the video to identify the ready screen.</Muted>:recording?
+    {teaching==='ready'?<div className="space-y-2"><Muted>{localWebView?'Open the app and identify a distinctive control on the intended screen.':'Tap a distinctive control on the video to identify the ready screen.'}</Muted>
+      <Button disabled={!enabled||working} onClick={()=>operation({operation:'readyPhysical',packageId},r=>onReady?.(r.target))}>Identify on the physical phone</Button></div>:recording?
       <div className="space-y-2">
-        <p className="font-semibold">Teaching {controls.find(([k])=>k===teaching)?.[1]||'action'}. Tap or drag on the live video.</p>
+        <p className="font-semibold">Teaching {controls.find(([k])=>k===teaching)?.[1]||'action'}. {localWebView?'Record a touch in the selected app.':'Tap or drag on the live video.'}</p>
         <Check label="Match a visible control instead of its position when possible" checked={semantic} onChange={setSemantic}/>
         <Button disabled={!enabled||working||limitReached} onClick={()=>operation({operation:'teachPhysical',packageId,semantic},r=>onTeach?.(r.step))}>Record on the physical phone</Button>
         {working&&<Muted>Complete the demonstration on the phone if prompted. Recording ends automatically.</Muted>}
-      </div>:<Muted>Click or drag to control the actual phone.</Muted>}
-    {!teaching&&<div className="flex items-end gap-2">
+      </div>:<Muted>{localWebView?'Select a button or startup navigation to begin teaching.':'Click or drag to control the actual phone.'}</Muted>}
+    {!localWebView&&!teaching&&<div className="flex items-end gap-2">
       <Field label="Replace focused text"><Input value={text} onChange={setText} maxLength={512} autoComplete="off"/></Field>
       <Button disabled={!enabled||working||!text} onClick={()=>operation({operation:'text',text},()=>setText(''))}>Enter text</Button>
     </div>}
@@ -287,7 +301,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       <Field label="Teach navigation key"><select className="field-input px-2 py-2" value={key} onChange={e=>setKey(Number(e.target.value))}>
         {[[4,'Back'],[19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[23,'Select'],[62,'Space'],[66,'Enter'],[85,'Play/pause'],[87,'Next track'],[88,'Previous track']].map(([code,label])=><option key={code} value={code}>{label}</option>)}
       </select></Field>
-      <Button disabled={!enabled||working||limitReached} onClick={()=>operation({operation:'teachKey',packageId,key},r=>onTeach?.(r.step))}>Demonstrate key</Button>
+      <Button disabled={!enabled||working||limitReached} onClick={()=>onTeach?.({kind:'KEY',key})}>Add key</Button>
     </div>}
     {message&&<p role="status" className="text-sm">{message}</p>}
     {limitReached&&<Muted>Five steps recorded. Remove a step or choose another action.</Muted>}
@@ -369,8 +383,8 @@ function Activities({s, operate, busy, online}) {
         <Muted>{s.config.command} {profile.id||'activity'}</Muted>
       </Card>
       {profile.packageId&&<>
-        <div id="teach-actions"><Card title="Teach the activity">
-          <Muted>Open the app and navigate normally. Select what you want to teach, then demonstrate it on the live phone screen below.</Muted>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start"><div id="teach-actions" className="space-y-3"><Card title="Activity actions">
+          <Muted>Choose a button. Add a common action, record a touch, or combine several actions. Test before saving.</Muted>
           <div className="flex flex-wrap gap-2">
             <Button disabled={phoneBusy||!!testing} aria-pressed={!teaching} onClick={()=>setTeaching('')}>Navigate normally</Button>
             <Button disabled={phoneBusy||!!testing} aria-pressed={teaching==='startup'} onClick={()=>setTeaching('startup')}>Teach startup</Button>
@@ -382,32 +396,34 @@ function Activities({s, operate, busy, online}) {
           {teaching&&teaching!=='ready'&&<><p role="status">{steps(teaching).length} of 5 actions recorded</p>
             <div className="flex flex-wrap gap-2">{commonActions.map(([label,step])=><Button key={label}
               disabled={steps(teaching).length>=5||!canEdit} onClick={()=>addStep(step)}>Add {label.toLowerCase()}</Button>)}</div></>}
-        </Card></div>
-        <PhoneScreen key={profile.packageId} enabled={online&&s.root&&station.maintenance} packageId={profile.packageId}
-          teaching={teaching} limitReached={!!teaching&&teaching!=='ready'&&steps(teaching).length>=5}
-          onTeach={addStep} onBusyChange={setPhoneBusy} onReady={target=>{change('readyTarget',target);setTeaching('');}}/>
+        </Card>
         <Card title="Ready screen" meta={profile.readyTarget?'Learned':'Any screen of app'}>
           <Muted>Optionally teach a visible control that identifies the intended screen.</Muted>
           <Button disabled={!profile.readyTarget} onClick={()=>change('readyTarget','')}>Use any screen of app</Button>
         </Card>
-        {controls.map(([key,label])=><Card title={label} key={key} meta={steps(key).length+' steps'}>
+        {controls.filter(([key])=>teaching===key).map(([key,label])=><Card title={label} key={key} meta={steps(key).length+' steps'}>
           {steps(key).length===0&&<Muted>{key==='startup'?'No extra navigation needed':'Not taught yet'}</Muted>}
           <div className="flex flex-wrap gap-2">
-            <Button disabled={phoneBusy||!!testing} aria-pressed={teaching===key} onClick={()=>{setTeaching(key);document.getElementById('teach-actions')?.scrollIntoView({block:'start'});}}>Add action to {label.toLowerCase()}</Button>
             <Button disabled={!canEdit||!!testing||!steps(key).length||!s.root||!station.accessibility}
               onClick={()=>testAction(key)}>{testing===key?'Testing…':'Test '+label.toLowerCase()}</Button>
           </div>
           {testResult?.key===key&&<p role="status">{testResult.message}</p>}
           {steps(key).map((step,index)=><div key={index} className="flex items-center justify-between gap-2">
             <span>{index+1}. {stepName(step)}</span>
-            <div className="flex gap-1"><Button disabled={!index} onClick={()=>setSteps(key,steps(key).map((s,i)=>i===index-1?step:i===index?steps(key)[index-1]:s))}>Move up</Button>
-              <Button onClick={()=>setSteps(key,steps(key).filter((_,i)=>i!==index))}>Remove</Button></div>
+            <div className="flex gap-1"><Button disabled={!index||!canEdit} onClick={()=>setSteps(key,steps(key).map((s,i)=>i===index-1?step:i===index?steps(key)[index-1]:s))}>Move up</Button>
+              <Button disabled={!canEdit} onClick={()=>setSteps(key,steps(key).filter((_,i)=>i!==index))}>Remove</Button></div>
           </div>)}
           {key!=='startup'&&<Field label={label+' sound'}><select className="field-input px-2 py-2" value={profile.sounds[key]||'default'}
             onChange={e=>change('sounds',{...profile.sounds,[key]:e.target.value})}>
             <option value="default">Default</option><option value="none">None</option><option value="beep">Beep</option><option value="ack">Confirmation</option>
           </select></Field>}
         </Card>)}
+        <Card title="Mapping summary">{controls.map(([key,label])=><div className="flex items-center justify-between gap-2" key={key}><span>{label}</span><Button disabled={phoneBusy||!!testing} onClick={()=>setTeaching(key)}>{steps(key).length?steps(key).map(stepName).join(' → '):'Not assigned'}</Button></div>)}</Card>
+        </div>
+        <PhoneScreen key={profile.packageId} enabled={online&&s.root&&station.maintenance} packageId={profile.packageId}
+          teaching={teaching} limitReached={!!teaching&&teaching!=='ready'&&steps(teaching).length>=5}
+          onTeach={addStep} onBusyChange={setPhoneBusy} onReady={target=>{change('readyTarget',target);setTeaching('');}}/>
+        </div>
       </>}
       <form onSubmit={save}>
         <Card title="Save activity">
