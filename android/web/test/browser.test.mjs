@@ -188,6 +188,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button',{name:'Add swipe up',exact:true}).click();
     await page.getByText('2. Swipe up',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Record position / swipe'}).click();
+    await page.locator('video[aria-label="Live phone screen"][aria-disabled="false"]').waitFor();
     await preview.click();
     await page.getByText('3. Tap position',{exact:true}).waitFor();
     assert.equal(taught,1);

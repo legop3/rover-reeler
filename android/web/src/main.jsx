@@ -190,18 +190,20 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
   const [visible,setVisible]=useState(!document.hidden);
   const video=useRef(null),pointer=useRef(null),manual=useRef(false),alive=useRef(false);
   const [text,setText]=useState(''),[key,setKey]=useState(66),[recordMode,setRecordMode]=useState('element');
-  const [elements,setElements]=useState([]),[chosen,setChosen]=useState(0),[matchId,setMatchId]=useState(false);
+  const [elements,setElements]=useState([]),[chosen,setChosen]=useState(0),[matchId,setMatchId]=useState(false),[elementStream,setElementStream]=useState(0);
+  const [videoFormat,setVideoFormat]=useState(''),[videoStats,setVideoStats]=useState(null),[inputMs,setInputMs]=useState(null);
   useEffect(()=>{setElements([]);setChosen(0);setRecordMode('element');},[teaching,packageId]);
-  useEffect(()=>{setElements([]);setChosen(0);},[stream]);
+  // A semantic selector is independent of the transport session. Keep an
+  // already-inspected choice through a reconnect, but hide its stale outline.
   useEffect(()=>setMatchId(false),[elements,chosen]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{const update=()=>setVisible(!document.hidden);document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);},[]);
   useEffect(()=>{
     if(!enabled||!started||!visible)return;
-    let live=true,controller,muxer,retry,catchup,startupTimer,packetFailures=0;
+    let live=true,controller,muxer,retry,catchup,startupTimer,packetFailures=0,forceRaw=false;
     const cleanup=()=>{
       clearInterval(catchup);clearTimeout(startupTimer);controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
-      if(live){setStream(0);setPreviewReady(false);}
+      if(live){setStream(0);setPreviewReady(false);setVideoStats(null);setVideoFormat('');}
     };
     async function connect(){
       cleanup();
@@ -226,20 +228,32 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
             onError:error=>{decoderError='Video decoder: '+(error?.name||'buffer error');controller.abort();}});
         });
         if(!live||signal.aborted)return;
-        const response=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json','X-Reeler-Request':'1'},body:JSON.stringify({fallback:packetFailures>=2}),signal:controller.signal});
+        const response=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json','X-Reeler-Request':'1'},body:JSON.stringify({fallback:forceRaw||packetFailures>=2}),signal:controller.signal});
         if(!response.ok){const error=await response.json();throw Error(error.error||'Video unavailable');}
         const token=Number(response.headers.get('X-Reeler-Stream'));
         if(!token||!response.body)throw Error('Invalid video stream');
         if(!live)return;
         format=response.headers.get('X-Reeler-Video-Format')||'raw';
+        if(format==='raw')forceRaw=true;
+        setVideoFormat(format);
         setStream(token);
         setVideoStatus('Waiting for video');
         const packets=format==='scrcpy'?screenMuxer(data=>muxer.feed(data)):null;
         startupTimer=setTimeout(()=>{if(!receivedFrames){decoderError='Screen encoder produced no playable video';controller.abort();}},6000);
         // Live display, not VOD: do not preserve an accumulating playout queue.
+        let sampleAt=performance.now(),sampleFrames=0;
         catchup=setInterval(()=>{if(live){
           maintainLiveEdge(node);
           if(!receivedFrames&&node.readyState>=2&&node.videoWidth>0){receivedFrames=true;setPreviewReady(true);clearTimeout(startupTimer);}
+          const now=performance.now();
+          if(receivedFrames&&now-sampleAt>=1000){
+            const quality=node.getVideoPlaybackQuality?.();
+            const frames=quality?quality.totalVideoFrames-quality.droppedVideoFrames:0;
+            const fps=quality?Math.max(0,Math.round((frames-sampleFrames)*1000/(now-sampleAt))):null;
+            const queued=node.buffered.length?Math.max(0,Math.round((node.buffered.end(node.buffered.length-1)-node.currentTime)*1000)):null;
+            setVideoStats({fps,queued});
+            sampleAt=now;sampleFrames=frames;
+          }
         }},100);
         const reader=response.body.getReader();
         try{
@@ -253,7 +267,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       }catch(e){
         if(live){
           if(format==='scrcpy'&&!receivedFrames)packetFailures++;
-          else if(receivedFrames)packetFailures=0;
+          else if(format==='scrcpy'&&receivedFrames)packetFailures=0;
           setVideoStatus(decoderError||(e.name==='AbortError'?'Reconnecting video':e.message));
         }
       }finally{
@@ -266,10 +280,13 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
   },[enabled,started,visible]);
   async function operation(body,after){
     if(!enabled||manual.current)return;
+    if(['openApp','wake','desktopKey','gesture','teach','text'].includes(body.operation))setElements([]);
     manual.current=true;setWorking(true);onBusyChange?.(true);setMessage('');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),localWebView?95000:30000);
+    const operationStarted=performance.now();
     try{
       const result=await api('desktop',body,controller.signal);
+      if(['gesture','desktopKey','teach'].includes(body.operation))setInputMs(Math.round(performance.now()-operationStarted));
       if(!alive.current)return;
       after?.(result);setMessage(result.message||'Done');
       if(!localWebView)setStarted(true);
@@ -298,7 +315,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
     operation({operation:selectElement?'inspectElements':teaching?'teach':'gesture',packageId,stream,
       x:p.x,y:p.y,toX:swipe?end.x:p.x,toY:swipe?end.y:p.y,swipe,semantic:false,ready:teaching==='ready',
       duration:Math.max(50,Math.min(1200,Math.round(performance.now()-p.time)))},
-      result=>{if(result.elements)setElements(result.elements);if(result.step)onTeach?.(result.step);});
+      result=>{if(result.elements){setElementStream(p.stream);setElements(result.elements);}if(result.step)onTeach?.(result.step);});
   }
   const recording=teaching&&teaching!=='ready';
   return <Card title="Phone screen" meta={!enabled?'Maintenance required':!started?'Stopped':videoStatus}>
@@ -337,13 +354,15 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
         className="max-w-full max-h-[72vh] w-auto h-auto touch-none select-none cursor-crosshair"
         onPlaying={()=>setVideoStatus('Live video')} onWaiting={()=>setVideoStatus('Waiting for next frame')}
         onPointerDown={down} onPointerUp={up} onPointerCancel={()=>{pointer.current=null;}}/>
-      {elements.length>0&&<svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+      {elements.length>0&&elementStream===stream&&<svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
         {elements.map((el,i)=><rect key={el.target} x={el.x*1000} y={el.y*1000} width={el.width*1000} height={el.height*1000} fill={i===chosen?"#22c55e33":"none"} stroke={i===chosen?"#22c55e":"#ffffff88"} strokeWidth={i===chosen?4:1} vectorEffect="non-scaling-stroke"/>)}
       </svg>}
       </div>
     </div>}
+    {previewReady&&<Muted>{videoFormat==='scrcpy'?'Interactive encoder':'Compatibility encoder'}{videoStats?.fps!=null?' · '+videoStats.fps+' decoded FPS':''}{videoStats?.queued!=null?' · '+videoStats.queued+' ms browser queue':''}{inputMs!=null?' · last input '+inputMs+' ms':''}</Muted>}
     {!!elements.length&&teaching&&<div className="space-y-2" role="group" aria-label="Detected elements">
       <p className="font-semibold">Detected elements at selected point</p>
+      {elementStream!==stream&&<Muted>Preview reconnected. The saved element identity remains usable; click the screen again to refresh its outline.</Muted>}
       {elements.map((el,i)=><button type="button" className="button-dark w-full px-3 py-2 text-left" aria-pressed={chosen===i} key={el.target} onClick={()=>setChosen(i)}>
         <div className="font-semibold">{el.label}</div><div className="text-xs break-all">{[el.role,el.id,el.text&&el.text!==el.label?el.text:"",el.scope].filter(Boolean).join(" · ")}</div>
         {el.count>1&&<Muted>Repeated element: occurrence {el.occurrence} of {el.count}. Will stop if the group size changes.</Muted>}
