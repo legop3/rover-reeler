@@ -18,7 +18,20 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        resources.excludes += setOf("META-INF/LICENSE", "META-INF/LICENSE.txt", "META-INF/NOTICE", "META-INF/NOTICE.txt", "META-INF/DEPENDENCIES")
+        // Preserve third-party license and attribution text when several JARs
+        // provide the same resource path. Never discard executable resources.
+        resources.excludes.removeAll { pattern ->
+            val name = pattern.removePrefix("/").removePrefix("META-INF/")
+            name in setOf("LICENSE", "LICENSE.txt", "NOTICE", "NOTICE.txt", "DEPENDENCIES")
+        }
+        resources.merges += setOf(
+            "META-INF/ASL-2.0.txt",
+            "META-INF/LGPL-3.0.txt",
+            "META-INF/LICENSE*",
+            "META-INF/NOTICE*",
+            "META-INF/DEPENDENCIES",
+            "META-INF/COPYING*"
+        )
     }
 }
 dependencies {
