@@ -2,7 +2,29 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val webDirectory = project.file("../web")
+val webAssets = layout.buildDirectory.dir("generated/reelerWebAssets")
+
+val buildWeb by tasks.registering(Exec::class) {
+    workingDir(webDirectory)
+    inputs.files(webDirectory.resolve("package.json"), webDirectory.resolve("vite.config.js"),
+        webDirectory.resolve("upstream-revision.txt"), webDirectory.resolve("index.html"))
+    inputs.dir(webDirectory.resolve("src"))
+    inputs.dir(webDirectory.resolve("scripts"))
+    outputs.dir(webAssets)
+    environment("REELER_WEB_OUT", webAssets.get().dir("web").asFile.absolutePath)
+    commandLine("npm", "run", "build")
+    doFirst {
+        // Dependencies are build-time only. Fail instead of packaging stale assets.
+        project.exec {
+            workingDir(webDirectory)
+            commandLine("npm", "install", "--no-audit", "--no-fund", "--package-lock=false")
+        }
+    }
+}
+
 android {
+    sourceSets.getByName("main").assets.srcDir(webAssets)
     namespace = "land.otter.reeler"
     compileSdk = 35
     defaultConfig {
@@ -34,6 +56,8 @@ android {
         )
     }
 }
+tasks.named("preBuild") { dependsOn(buildWeb) }
+
 dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("io.socket:socket.io-client:2.1.1") {

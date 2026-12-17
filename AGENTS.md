@@ -100,6 +100,12 @@ Design the complete user workflow, not just the individual interface elements.
 
 When adding functionality, consider how users discover it, configure it, use it and recover when it fails.
 
+## Project-specific web UI requirement
+
+- Use the actual upstream MultiRoombaRover CardFrame components, theme system, shared styles and layout conventions via the pinned checkout in `android/web/upstream-revision.txt`, following RoverTheater2's integration pattern.
+- Do not copy or recreate those components or styles locally. Keep the compatibility adapter limited to upstream session/settings dependencies. Build and bundle the same frontend for the local Android WebView and remote browsers.
+- Validate upstream revision updates with the frontend build and browser integration tests before publishing an APK.
+
 ## Configuration
 
 - Provide defaults that work for most installations.

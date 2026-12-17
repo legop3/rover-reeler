@@ -24,6 +24,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -36,10 +39,19 @@ jobs:
           sdkmanager --version
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
-      - name: Check web frontend
-        run: node --check app/src/main/assets/web/app.js
       - name: Run unit tests and build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Install browser for UI integration tests
+        working-directory: android/web
+        run: npx playwright install --with-deps chromium
+      - name: Test bundled configuration UI in browser
+        working-directory: android/web
+        run: npm test
+      - name: Verify bundled UI inside APK
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F 'assets/web/index.html'
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F 'assets/web/app.js'
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F 'assets/web/style.css'
       - uses: actions/upload-artifact@v4
         with:
           name: rover-reeler-development-apk

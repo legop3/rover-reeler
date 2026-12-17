@@ -120,6 +120,8 @@ If MRR is offline, retain current health state and report outstanding problems o
 
 ## Administration interface
 
+**Required upstream UI:** Use MultiRoombaRover's actual CardFrame, shared global styles, theme catalog and layout conventions, fetched at a pinned upstream commit at build time, as RoverTheater2 does. Bridge only the MRR-specific session/settings context. Do not fork or imitate the shared components or introduce a separate visual design system. Bundle the compiled frontend in the APK so neither the Android WebView nor a remote browser depends on the MRR server or a CDN to render configuration.
+
 Host a web configuration interface directly on the phone. The Android app displays that same locally hosted website through a WebView. Local and remote administration share one frontend, one backend and one persistent configuration model.
 
 No application-level authentication is required by the owner. This is a trusted-LAN or trusted-VPN service; anyone who can reach it may administer the rooted appliance. Do not expose it to the public internet or untrusted networks. Limit privileged operations to appliance management, never a generic root shell. Validate requests and configuration and protect local APIs against unintended cross-origin requests.

@@ -23,7 +23,8 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            settings.domStorageEnabled = false
+            // Browser-local theme preferences; appliance settings remain server-owned.
+            settings.domStorageEnabled = true
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     !request.url.toString().startsWith(home)
