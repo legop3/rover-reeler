@@ -1,7 +1,6 @@
 package land.otter.reeler
 
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -9,14 +8,14 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 internal interface PhotoHost {
-    fun upload(file:File,settings:PhotoSettings):String
+    fun upload(source:PhotoSource,settings:PhotoSettings):String
 }
 
 /** Shared bounded multipart transport. The provider chooses the endpoint,
  * fields and response parser. No implicit redirect or cross-provider retry. */
 internal class MultipartPhotoUpload(private val endpoint:URL) {
-    fun upload(file:File,fields:Map<String,String>,fileField:String):String {
-        check(file.isFile && file.length() in 1..PhotoLibrary.MAX_IMAGE_BYTES){"Local image unavailable"}
+    fun upload(source:PhotoSource,fields:Map<String,String>,fileField:String):String {
+        check(source.length>0){"Photo image unavailable"}
         val boundary="reeler"+UUID.randomUUID().toString().replace("-","")
         val prefix=(fields.entries.joinToString(""){(name,value)->
             "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
@@ -28,8 +27,8 @@ internal class MultipartPhotoUpload(private val endpoint:URL) {
             connection.connectTimeout=10000;connection.readTimeout=20000
             connection.setRequestProperty("Content-Type","multipart/form-data; boundary=$boundary")
             connection.setRequestProperty("User-Agent","RoverReeler/PhotoBooth")
-            connection.setFixedLengthStreamingMode(prefix.size.toLong()+file.length()+suffix.size)
-            connection.outputStream.use { out->out.write(prefix);file.inputStream().use { it.copyTo(out) };out.write(suffix) }
+            connection.setFixedLengthStreamingMode(prefix.size.toLong()+source.length+suffix.size)
+            connection.outputStream.use { out->out.write(prefix);source.open().use { it.copyTo(out) };out.write(suffix) }
             val code=connection.responseCode
             if(code !in 200..299)throw PhotoUploadRejected("Image host returned HTTP $code",code in 400..499 && code!=408)
             return connection.inputStream.use { input->
@@ -49,14 +48,14 @@ internal fun directPhotoUrl(value:String,host:String):String {
     return value
 }
 internal class CatboxHost(private val transport:MultipartPhotoUpload=MultipartPhotoUpload(URL("https://catbox.moe/user/api.php"))):PhotoHost {
-    override fun upload(file:File,settings:PhotoSettings):String =
-        directPhotoUrl(transport.upload(file,mapOf("reqtype" to "fileupload"),"fileToUpload"),"files.catbox.moe")
+    override fun upload(source:PhotoSource,settings:PhotoSettings):String =
+        directPhotoUrl(transport.upload(source,mapOf("reqtype" to "fileupload"),"fileToUpload"),"files.catbox.moe")
 }
 internal class ImgBBHost(private val transport:MultipartPhotoUpload=MultipartPhotoUpload(URL("https://api.imgbb.com/1/upload"))):PhotoHost {
-    override fun upload(file:File,settings:PhotoSettings):String {
+    override fun upload(source:PhotoSource,settings:PhotoSettings):String {
         val fields=linkedMapOf("key" to settings.apiKey)
         if(settings.expiration>0)fields["expiration"]=settings.expiration.toString()
-        val result=JSONObject(transport.upload(file,fields,"image"))
+        val result=JSONObject(transport.upload(source,fields,"image"))
         check(result.optBoolean("success")){"Image host reported a failure"}
         return directPhotoUrl(result.getJSONObject("data").getString("url"),"i.ibb.co")
     }
@@ -64,9 +63,9 @@ internal class ImgBBHost(private val transport:MultipartPhotoUpload=MultipartPho
 internal class ConfiguredPhotoHost:PhotoHost {
     private val catbox=CatboxHost()
     private val imgbb=ImgBBHost()
-    override fun upload(file:File,settings:PhotoSettings):String = when(settings.provider){
-        "catbox"->catbox.upload(file,settings)
-        "imgbb"->imgbb.upload(file,settings)
+    override fun upload(source:PhotoSource,settings:PhotoSettings):String = when(settings.provider){
+        "catbox"->catbox.upload(source,settings)
+        "imgbb"->imgbb.upload(source,settings)
         else->error("Unsupported image host")
     }
 }
@@ -95,7 +94,7 @@ internal class PhotoSharing(
     private var closed=false
     private fun settings(record:PhotoRecord):PhotoSettings? {
         val c=config()
-        if(c.server.isEmpty()||record.server!=c.server)return null
+        if(record.server!=c.server)return null
         return c.profiles.firstOrNull { it.id==record.profile && it.kind==ActivityKind.PHOTO_BOOTH && it.photo.sharing }?.photo
     }
     fun retry(id:String){
@@ -106,8 +105,12 @@ internal class PhotoSharing(
         library.retry(id,c.server);changed()
     }
     fun tick(){
-        if(closed||busy||!connected())return
-        val record=library.all().asReversed().firstOrNull { it.state in setOf(PhotoState.QUEUED,PhotoState.UPLOADED)&&settings(it)!=null } ?: return
+        if(closed||busy)return
+        val candidates=library.pending().filter { settings(it)!=null }
+        // Unsaved photos are the most vulnerable. Attempt hosting immediately
+        // even if MRR chat is offline, then post only when connected.
+        val record=candidates.firstOrNull { it.storage==PhotoStorage.MEMORY&&it.state==PhotoState.QUEUED }
+            ?: candidates.firstOrNull { connected()&&config().server.isNotEmpty() } ?: return
         val settings=settings(record) ?: return
         if(record.state==PhotoState.UPLOADED){
             library.update(record.id){it.copy(state=PhotoState.POSTING,detail="Sending photo to MRR")}
@@ -123,11 +126,13 @@ internal class PhotoSharing(
             if(!started){library.update(record.id){it.copy(state=PhotoState.UPLOADED,detail="Waiting for MRR connection")};busy=false;changed()}
             return
         }
-        val file=library.file(record.id) ?: return
+        val source=library.source(record.id) ?: run {
+            library.update(record.id){it.copy(state=PhotoState.FAILED,detail="No retained image to upload")};changed();return
+        }
         library.update(record.id){it.copy(state=PhotoState.UPLOADING,detail="Uploading photo")}
         busy=true;changed()
         worker.execute {
-            val result=runCatching { host.upload(file,settings) }
+            val result=runCatching { host.upload(source,settings) }
             enqueue {
                 if(!closed){
                     try{

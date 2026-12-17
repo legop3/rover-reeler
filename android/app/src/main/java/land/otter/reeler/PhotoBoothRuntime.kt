@@ -32,6 +32,7 @@ internal class PhotoBoothRuntime(
     @Volatile private var view:PhotoBoothActivity?=null
     @Volatile private var frameReady=false
     @Volatile private var error:String?=null
+    @Volatile private var lastCapture:String?=null
     @Volatile private var closed=false
     init { current=this }
     fun permissionGranted()=context.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED
@@ -56,7 +57,7 @@ internal class PhotoBoothRuntime(
     }
     fun hasCamera(facing:String)=cameraId(facing)!=null
     fun json()=JSONObject().put("front",hasCamera("front")).put("back",hasCamera("back"))
-        .put("permission",permissionGranted()).put("error",error ?: JSONObject.NULL)
+        .put("permission",permissionGranted()).put("error",error ?: JSONObject.NULL).put("lastCapture",lastCapture ?: JSONObject.NULL)
     fun session()=session
     fun isCurrent(s:Session)=!closed&&session===s
     fun attach(activity:PhotoBoothActivity,s:Session):Boolean {
@@ -107,7 +108,7 @@ internal class PhotoBoothRuntime(
         main.post(task)
         return try { task.get(3,TimeUnit.SECONDS) } finally { task.cancel(false) }
     }
-    fun canCapture()=!saving.get()&&library.canCapture()
+    fun canCapture()=!saving.get()
     /** Capture is a deliberate physical-button operation. Once the shutter
      * fires the photo is preserved even if the activity subsequently exits. */
     fun save(s:Session,bitmap:Bitmap,callback:(String)->Unit) {
@@ -115,11 +116,18 @@ internal class PhotoBoothRuntime(
         try {
             io.execute {
                 val result=runCatching { library.capture(s.profile,s.server){ bitmap.compress(Bitmap.CompressFormat.JPEG,s.profile.photo.quality,it) } }
-                if(result.isSuccess)captured()
+                val record=result.getOrNull()
+                if(record!=null)captured()
+                val status=when {
+                    record?.storage==PhotoStorage.MEMORY -> "Local save failed; uploading photo"
+                    record!=null -> "Photo saved"
+                    else -> result.exceptionOrNull()?.message ?: "Photo could not be saved"
+                }
+                lastCapture=status
                 saving.set(false);changed()
-                main.post { callback(if(result.isSuccess) "Photo saved" else result.exceptionOrNull()?.message ?: "Photo could not be saved") }
+                main.post { callback(status) }
             }
-        }catch(e:Exception){saving.set(false);callback("Photo could not be saved")}
+        }catch(e:Exception){saving.set(false);lastCapture="Photo could not be saved";changed();callback("Photo could not be saved")}
     }
     override fun deactivate(){
         val old=session;session=null;frameReady=false;error=null

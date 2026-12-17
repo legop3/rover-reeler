@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit
 
 class PhotoHostTest {
     @Test fun anonymousCatboxSendsRealMultipartAndAcceptsDirectImageUrl(){
+        verifyMultipart(false);verifyMultipart(true)
+    }
+    private fun verifyMultipart(memory:Boolean){
         val jpeg=byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xd9.toByte())
         // Use only java.net/java.io APIs available to Android's JVM test
         // compiler. Read headers and binary body from the same stream.
@@ -58,7 +61,7 @@ class PhotoHostTest {
             file.writeBytes(jpeg)
             Thread(exchange,"photo-host-test").apply { isDaemon=true;start() }
             val host=CatboxHost(MultipartPhotoUpload(URL("http://127.0.0.1:${server.localPort}/upload")))
-            assertEquals("https://files.catbox.moe/abc123.jpg",host.upload(file,PhotoSettings(sharing=true)))
+            assertEquals("https://files.catbox.moe/abc123.jpg",host.upload(if(memory)PhotoSource.Memory(jpeg) else PhotoSource.Disk(file),PhotoSettings(sharing=true)))
             val (contentType,body)=exchange.get(5,TimeUnit.SECONDS)
             val request=body.toString(Charsets.ISO_8859_1)
             val boundary=contentType.substringAfter("boundary=")

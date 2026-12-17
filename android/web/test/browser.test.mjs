@@ -15,7 +15,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     plugged: true, charging: true, temperature: 31.5, uptime: 123, screenOn: true,
     addresses: ['192.168.0.20'], devices: [{ name: 'Test keyboard', descriptor: 'abc', external: true }],
     events: [{ time: 1000, message: 'Root access granted' }], configError: null,
-    photos:{items:[],bytes:0,maxBytes:134217728,maxPhotos:100,canCapture:true},
+    photos:{items:[],bytes:0,total:0,offset:0,pageSize:24,revision:0,temporaryBytes:0},
     build:{versionName:'0.5.0-dev.31',versionCode:1031,revision:'test-revision'},
     station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
       accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:false},
@@ -28,6 +28,9 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.url === '/api/state' && req.method === 'GET') {
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(state)); return;
+    }
+    if(req.url==='/api/photos?offset=24'&&req.method==='GET'){
+      res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...state.photos,offset:24,items:[{id:'a'.repeat(32),title:'Older booth photo',created:1000,storage:'HOSTED',downloadable:false,state:'SHARED',url:'https://files.catbox.moe/old.jpg'}]}));return;
     }
     if (req.method === 'POST') {
       if (req.headers['x-reeler-request'] !== '1' || req.headers['content-type'] !== 'application/json') {
@@ -231,6 +234,11 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     assert.equal(await page.getByLabel('ImgBB API key').count(),0);
     await page.getByRole('button',{name:'Save activity',exact:true}).click();
     await page.getByText('Chat: reeler photo',{exact:true}).waitFor();
+    state.photos={...state.photos,total:25,bytes:138412032,revision:1};
+    await page.getByText('132.0 MB stored locally. No library quota. Local photos are never evicted automatically.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Older photos',exact:true}).click();
+    await page.getByText('Hosted only. No local image was saved.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Newer photos',exact:true}).click();
     assert.equal(booths,1);
     await page.getByRole('button',{name:'Enable camera & preview',exact:true}).click();
     await page.getByRole('button',{name:'Preview Photo Booth',exact:true}).waitFor();

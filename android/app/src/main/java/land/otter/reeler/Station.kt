@@ -347,7 +347,7 @@ internal class Station(
                         val steps=ActionStep.sequence(j.getJSONArray("steps"))
                         check(steps.isNotEmpty()) { "Add an action first" }
                         if(localTeach)service.confirmOnPhone(app,allowed,"Run test")
-                        val run=service.runSequence(app,steps,root,allowed)
+                        val run=service.runSequence(app,ActionStep.interactive(steps),root,allowed)
                         if(localTeach)Thread.sleep(1600)
                         check(run.completed && run.dispatched) { run.message }
                         JSONObject().put("message","Test action completed")
@@ -486,9 +486,9 @@ internal class Station(
                         // Keep the root-reader callback nonblocking, but don't
                         // discard legitimate edges merely because another
                         // callback is already waiting on the core executor.
-                        val received=now()
-                        if(queued.incrementAndGet()<=16)enqueue {
-                            try { if(captures[id]?.token==token)physical(id,code,received) }
+                        val received=now();val inputEpoch=epoch
+                        if(queued.incrementAndGet()<=2)enqueue {
+                            try { if(captures[id]?.token==token&&inputEpoch==epoch)physical(id,code,received) }
                             finally { queued.decrementAndGet() }
                         } else {queued.decrementAndGet();inputOverflow.incrementAndGet()}
                     },
@@ -525,10 +525,8 @@ internal class Station(
         if (testUntil > t) { lastTest = "${control.label} pressed"; changed(); return }
         if (!enabled()) return
         lastPhysical = t
-        if(t-received>=PressGate.LIVE_TTL){inputOverflow.incrementAndGet();changed();return}
-        if (!presses.offer(control, received, preparing=!ready||!power.isInteractive||keyguard.isKeyguardLocked)) {
-            changed();return
-        }
+        if(t-received>=PressGate.LIVE_TTL){inputOverflow.incrementAndGet();return}
+        if (!presses.offer(control, received, preparing=!ready||!power.isInteractive||keyguard.isKeyguardLocked)) return
         accepted++
         lastAction=JSONObject().put("control",control.label).put("state","Waiting").put("message","Preparing or executing activity").put("time",System.currentTimeMillis())
         // Dispatch immediately from the physical event, not the periodic

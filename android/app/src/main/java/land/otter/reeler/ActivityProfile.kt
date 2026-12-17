@@ -19,6 +19,12 @@ data class ActionStep(val kind: StepKind, val target: String = "", val x: Int = 
     fun json() = JSONObject().put("kind",kind.name).put("target",target).put("x",x).put("y",y)
         .put("toX",toX).put("toY",toY).put("duration",duration).put("key",key)
     companion object {
+        const val FAST_SWIPE_MS=140
+        /** A single swipe is an interactive flick, not a replay of the
+         * teaching operator\u0027s finger dwell time. Preserve intentional
+         * multi-step timing and startup navigation. */
+        fun interactive(steps:List<ActionStep>):List<ActionStep> =
+            if(steps.size==1&&steps[0].kind==StepKind.SWIPE)listOf(steps[0].copy(duration=steps[0].duration.coerceAtMost(FAST_SWIPE_MS))) else steps
         fun parse(j: JSONObject) = ActionStep(StepKind.valueOf(j.getString("kind")),j.optString("target","").trim(),
             j.optInt("x",50),j.optInt("y",75),j.optInt("toX",50),j.optInt("toY",25),j.optInt("duration",200),j.optInt("key",66))
         fun sequence(a: JSONArray?): List<ActionStep> {

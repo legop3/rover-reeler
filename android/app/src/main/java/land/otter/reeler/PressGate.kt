@@ -1,21 +1,20 @@
 package land.otter.reeler
 
-/** Ordered, bounded physical edges. A gesture is never interrupted by the
- * next press, but receiving presses does not wait for action completion.
- * Short-lived ordinary requests prevent a long backlog from acting later.
- * The first press during preparation has its own bounded wake deadline. */
+/** A real-time physical input latch, not an action backlog. The first wake
+ * request is retained for preparation. At most one normal edge can wait
+ * briefly for the current gesture to finish; it must not execute late. */
 class PressGate {
     companion object {
-        const val MAX_PENDING=4
-        const val LIVE_TTL=3000L
+        const val MAX_PENDING=1
+        const val LIVE_TTL=180L
         const val PREPARE_TTL=60000L
         const val DEBOUNCE=60L
     }
     data class Request(val control:Control,val expires:Long,val accepted:Long,val preparing:Boolean)
     private val edges=mutableMapOf<Control,Long>()
-    private val requests=ArrayDeque<Request>()
-    val pending:Request? get()=requests.firstOrNull()
-    val size:Int get()=requests.size
+    var pending:Request?=null
+        private set
+    val size:Int get()=if(pending==null)0 else 1
     var rejected=0L
         private set
     var expired=0L
@@ -24,27 +23,24 @@ class PressGate {
         expire(now)
         if(now-(edges[control] ?: Long.MIN_VALUE/2)<DEBOUNCE){rejected++;return false}
         edges[control]=now
-        if(requests.size>=MAX_PENDING){rejected++;return false}
-        val wake=preparing&&requests.isEmpty()
-        requests.addLast(Request(control,now+if(wake)PREPARE_TTL else LIVE_TTL,now,wake))
+        if(pending!=null){rejected++;return false}
+        pending=Request(control,now+if(preparing)PREPARE_TTL else LIVE_TTL,now,preparing)
         return true
     }
     fun expire(now:Long):Boolean {
-        val before=requests.size
-        requests.removeAll { now>=it.expires }
-        expired+=(before-requests.size)
-        return before!=requests.size
+        if(pending?.let { now>=it.expires }!=true)return false
+        pending=null;expired++;return true
     }
     fun take(now:Long):Request? {
         expire(now)
-        return requests.removeFirstOrNull()
+        return pending.also { pending=null }
     }
-    /** Only an explicitly unstarted request may return to the queue. Preserve
-     * its original deadline and ordering, never replay uncertain dispatches. */
+    /** Restore only an unstarted edge. No extra lifetime for stale live
+     * input and never replace a newer accepted physical request. */
     fun restore(request:Request,now:Long):Boolean {
         expire(now)
-        if(now>=request.expires||requests.size>=MAX_PENDING||request in requests)return false
-        requests.addFirst(request);return true
+        if(pending!=null||now>=request.expires)return false
+        pending=request;return true
     }
-    fun reset(){requests.clear();edges.clear()}
+    fun reset(){pending=null;edges.clear()}
 }

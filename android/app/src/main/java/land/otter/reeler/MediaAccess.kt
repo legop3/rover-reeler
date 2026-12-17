@@ -204,20 +204,22 @@ class MediaAccess : AccessibilityService() {
     }
     /** Android's direct gesture API avoids starting an input subprocess for
      * every touch. All caller paths share the same bounded completion check. */
-    fun dispatchTouch(g:ScreenGesture,allowed:()->Boolean):Boolean {
+    private fun beginTouch(g:ScreenGesture,allowed:()->Boolean):CompletableFuture<Boolean>? {
+        if(!allowed()||connected!==this)return null
         val result=CompletableFuture<Boolean>()
-        val accepted=onMain {
-            if(!allowed() || connected!==this)return@onMain false
-            val path=Path().apply { moveTo(g.x.toFloat(),g.y.toFloat());if(g.swipe)lineTo(g.toX.toFloat(),g.toY.toFloat()) }
-            val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,
-                if(g.swipe)g.duration.toLong() else 45L)).build()
-            dispatchGesture(gesture,object:GestureResultCallback() {
-                override fun onCompleted(gestureDescription:GestureDescription) { result.complete(true) }
-                override fun onCancelled(gestureDescription:GestureDescription) { result.complete(false) }
-            },main)
-        }
-        return accepted && result.get(g.duration.toLong()+1500,TimeUnit.MILLISECONDS) && allowed()
+        val path=Path().apply { moveTo(g.x.toFloat(),g.y.toFloat());if(g.swipe)lineTo(g.toX.toFloat(),g.toY.toFloat()) }
+        val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,
+            if(g.swipe)g.duration.toLong() else 45L)).build()
+        val accepted=dispatchGesture(gesture,object:GestureResultCallback() {
+            override fun onCompleted(gestureDescription:GestureDescription) { result.complete(true) }
+            override fun onCancelled(gestureDescription:GestureDescription) { result.complete(false) }
+        },main)
+        return if(accepted)result else null
     }
+    private fun awaitTouch(result:CompletableFuture<Boolean>?,duration:Int,allowed:()->Boolean):Boolean =
+        result!=null&&result.get(duration.toLong()+1500,TimeUnit.MILLISECONDS)&&allowed()
+    fun dispatchTouch(g:ScreenGesture,allowed:()->Boolean):Boolean =
+        awaitTouch(onMain { beginTouch(g,allowed) },g.duration,allowed)
     /** Let the user prepare the target screen before testing a draft. */
     fun confirmOnPhone(profile:ActivityProfile,allowed:()->Boolean,label:String) {
         val result=CompletableFuture<Boolean>()
@@ -343,7 +345,7 @@ class MediaAccess : AccessibilityService() {
         ActionStep(if(g.swipe) StepKind.SWIPE else StepKind.TAP,x=x(g.x),y=y(g.y),
             toX=x(g.toX),toY=y(g.toY),duration=g.duration)
     }
-    private data class StepPlan(val surface:Surface,val valid:Boolean,val touch:ScreenGesture?=null,val preflightRejected:Boolean=false)
+    private data class StepPlan(val surface:Surface,val valid:Boolean,val touch:CompletableFuture<Boolean>?=null,val preflightRejected:Boolean=false)
     /** Resolve readiness and the current step against ONE fresh snapshot.
      * Semantic clicks execute on the same main-thread turn as resolution.
      * No hierarchy or node is reused across separate physical presses. */
@@ -364,7 +366,8 @@ class MediaAccess : AccessibilityService() {
                     if(b.width()<50||b.height()<50)return@onMain StepPlan(page.surface,false)
                     fun x(v:Int)=(b.left+b.width()*v/100f).roundToInt()
                     fun y(v:Int)=(b.top+b.height()*v/100f).roundToInt()
-                    StepPlan(page.surface,true,ScreenGesture(x(s.x),y(s.y),x(s.toX),y(s.toY),s.duration,s.kind==StepKind.SWIPE))
+                    val touch=beginTouch(ScreenGesture(x(s.x),y(s.y),x(s.toX),y(s.toY),s.duration,s.kind==StepKind.SWIPE),allowed)
+                    StepPlan(page.surface,touch!=null,touch)
                 }
                 else -> StepPlan(page.surface,true)
             }
@@ -378,7 +381,7 @@ class MediaAccess : AccessibilityService() {
                 allowed()
             }
             StepKind.KEY -> root.key(s.key).ok
-            StepKind.TAP,StepKind.SWIPE -> dispatchTouch(plan.touch!!,allowed)
+            StepKind.TAP,StepKind.SWIPE -> awaitTouch(plan.touch,s.duration,allowed)
             StepKind.CLICK -> true
         }
         return plan.copy(valid=ok)
@@ -428,5 +431,5 @@ class MediaAccess : AccessibilityService() {
         return MediaResult(surface,if(steps.isEmpty()) "No action assigned" else "Configured action completed",dispatched,completed=true)
     }
     fun perform(profile: ActivityProfile,control: Control,root: RootAccess,allowed: ()->Boolean): MediaResult =
-        runSequence(profile,profile.buttons[control].orEmpty(),root,allowed,physical=true)
+        runSequence(profile,ActionStep.interactive(profile.buttons[control].orEmpty()),root,allowed,physical=true)
 }

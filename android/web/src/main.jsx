@@ -65,7 +65,7 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
           : <Button disabled={busy || !online} onClick={() => operate('maintenance')}>Enter maintenance</Button>}
       </div>
       {s.station.lastAction&&<p className="text-sm">Last physical action: {s.station.lastAction.control} · {s.station.lastAction.state}: {s.station.lastAction.message}</p>}
-      {s.station.pendingControl&&<Muted>{s.station.pendingCount||1} queued: next {s.station.pendingControl}.</Muted>}
+      {s.station.pendingControl&&<Muted>Pending: {s.station.pendingControl}.</Muted>}
       {s.station.lastAction?.queueMs!=null&&<Muted>Last action: {s.station.lastAction.queueMs} ms waiting, {s.station.lastAction.executionMs} ms execution.</Muted>}
       <Muted>Maintenance releases controller grabs and stops automatic foreground and display management.</Muted>
       <Muted>{s.station.stats}</Muted>
@@ -167,7 +167,7 @@ const photoEffects=[['NORMAL','Normal'],['MONO','Black and white'],['SEPIA','Sep
 const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,countdownSound:true,sharing:false,provider:'catbox',apiKey:'',expiration:86400});
 const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,kind:'EXTERNAL',photo:newPhoto(),readyTarget:'',startup:[],buttons:{},sounds:{}});
 const delayStep = duration => ({kind:'WAIT',duration});
-const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:300});
+const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:140});
 const commonActions=[
   ['Swipe up',swipeStep(50,80,50,20)],['Swipe down',swipeStep(50,20,50,80)],
   ['Swipe left',swipeStep(80,50,20,50)],['Swipe right',swipeStep(20,50,80,50)],
@@ -420,30 +420,55 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
 }
 function PhotoGallery({s,operate,busy,online}) {
   const [deleting,setDeleting]=useState(null),[retrying,setRetrying]=useState(null);
+  const [offset,setOffset]=useState(0),[older,setOlder]=useState(null),[pageError,setPageError]=useState('');
   const photos=s?.photos;
+  const pageSize=photos?.pageSize||24,total=photos?.total||0;
+  const current=Math.min(offset,Math.max(0,Math.floor((total-1)/pageSize)*pageSize));
+  const revision=photos?.revision;
+  useEffect(()=>{
+    if(!current||revision==null)return;
+    const controller=new AbortController();
+    setPageError('');
+    fetch('/api/photos?offset='+current,{cache:'no-store',signal:controller.signal})
+      .then(r=>{if(!r.ok)throw Error('Could not load photos');return r.json();})
+      .then(data=>{if(!controller.signal.aborted)setOlder(data);})
+      .catch(e=>{if(!controller.signal.aborted)setPageError(e.message);});
+    return ()=>controller.abort();
+  },[current,revision]);
   if(!photos)return null;
-  const items=photos.items||[];
+  const loaded=current===0||older?.offset===current;
+  const items=current===0?(photos.items||[]):loaded?(older.items||[]):[];
   const canEdit=online&&!busy;
   const status={LOCAL:'Local only',QUEUED:'Waiting to upload',UPLOADING:'Uploading',UPLOADED:'Waiting for chat',POSTING:'Posting to chat',SHARED:'Shared',FAILED:'Failed',UNCERTAIN:'Check delivery'};
-  return <Card title="Captured photos" meta={items.length+' / '+photos.maxPhotos}>
-    <Muted>{(photos.bytes/1048576).toFixed(1)} / {(photos.maxBytes/1048576).toFixed(0)} MB. Local photos are never evicted automatically.{!photos.canCapture?' Library full or storage unavailable. Download and remove photos to continue.':''}</Muted>
-    {!items.length&&<Muted>No photos captured yet.</Muted>}
+  return <Card title="Captured photos" meta={total+' photos'}>
+    <Muted>{(photos.bytes/1048576).toFixed(1)} MB stored locally. No library quota. Local photos are never evicted automatically.</Muted>
+    {photos.temporaryBytes>0&&<Muted>{(photos.temporaryBytes/1048576).toFixed(2)} MB temporarily in memory because local saving failed. Download or retry failed uploads before restarting Reeler.</Muted>}
+    {s.station?.photoBooth?.lastCapture&&<Muted>Last capture: {s.station.photoBooth.lastCapture}</Muted>}
+    {pageError&&current!==0&&<p role="alert">{pageError}</p>}
+    {!loaded&&<Muted>Loading photos…</Muted>}
+    {!total&&<Muted>No photos captured yet.</Muted>}
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
       {items.map(photo=><div className="border border-neutral-700 rounded p-2 space-y-2" key={photo.id}>
-        <a href={'/api/photos/'+photo.id+'.jpg'} target="_blank" rel="noreferrer"><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={'/api/photos/'+photo.id+'.jpg'}/></a>
+        {photo.downloadable?<a href={'/api/photos/'+photo.id+'.jpg'} target="_blank" rel="noreferrer"><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={'/api/photos/'+photo.id+'.jpg'}/></a>:<Muted>{photo.storage==='HOSTED'?'Hosted only. No local image was saved.':'No retained local image.'}</Muted>}
         <p className="text-sm">{photo.title} · {new Date(photo.created).toLocaleString()}</p>
         <p className="font-semibold">{status[photo.state]||photo.state}</p>
+        {photo.storage==='MEMORY'&&<Muted>Temporary memory only. Not saved to disk.</Muted>}
         {photo.detail&&<Muted>{photo.detail}</Muted>}
         {photo.url&&<a className="text-sm break-all" href={photo.url} target="_blank" rel="noreferrer">Hosted image</a>}
         <div className="flex flex-wrap gap-2">
-          <a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg'} download={'reeler-'+photo.id+'.jpg'}>Download</a>
-          {['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>Share / retry</Button>}
-          {!['UPLOADING','POSTING'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setDeleting(photo.id)}>Delete local copy</Button>}
+          {photo.downloadable&&<a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg'} download={'reeler-'+photo.id+'.jpg'}>Download</a>}
+          {(photo.downloadable||photo.url)&&['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>Share / retry</Button>}
+          {!['UPLOADING','POSTING'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setDeleting(photo.id)}>{photo.downloadable?'Delete local copy':'Remove record'}</Button>}
         </div>
         {retrying===photo.id&&<div className="space-y-2"><Muted>Share to the currently configured MRR server using this activity's hosting settings. If delivery was uncertain, check the host and chat first; a retry could post a duplicate.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('retryPhoto',{id:photo.id}))setRetrying(null);}}>Confirm share</Button> <Button onClick={()=>setRetrying(null)}>Cancel</Button></div>}
-        {deleting===photo.id&&<div className="space-y-2"><Muted>Delete this local photo permanently? Hosted copies are not removed.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('deletePhoto',{id:photo.id}))setDeleting(null);}}>Confirm deletion</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
+        {deleting===photo.id&&<div className="space-y-2"><Muted>Remove this photo from Reeler permanently? Hosted copies are not removed.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('deletePhoto',{id:photo.id}))setDeleting(null);}}>Confirm deletion</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
       </div>)}
     </div>
+    {total>pageSize&&<div className="flex flex-wrap items-center gap-2">
+      <Button disabled={current===0} onClick={()=>setOffset(Math.max(0,current-pageSize))}>Newer photos</Button>
+      <Muted>{current+1}–{Math.min(current+pageSize,total)} of {total}</Muted>
+      <Button disabled={current+pageSize>=total} onClick={()=>setOffset(current+pageSize)}>Older photos</Button>
+    </div>}
   </Card>;
 }
 function Activities({s, operate, busy, online}) {
@@ -521,7 +546,7 @@ function Activities({s, operate, busy, online}) {
       {native&&<PhotoBoothSettings value={profile.photo||newPhoto()} onChange={v=>change("photo",v)} capabilities={station.photoBooth} disabled={!canEdit}/>}
       {!native&&profile.packageId&&<>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start"><div id="teach-actions" className="space-y-3"><Card title="Activity actions">
-          <Muted>Choose a button. Select actual UI elements on the live screen or add gestures and navigation actions. Test before saving.</Muted>
+          <Muted>Choose a button. Select actual UI elements on the live screen or add gestures and navigation actions. Single-swipe button actions are fast flicks; multi-step actions retain their taught timing. Test before saving.</Muted>
           <div className="flex flex-wrap gap-2">
             <Button disabled={phoneBusy||!!testing} aria-pressed={!teaching} onClick={()=>setTeaching('')}>Navigate normally</Button>
             <Button disabled={phoneBusy||!!testing} aria-pressed={teaching==='startup'} onClick={()=>setTeaching('startup')}>Teach startup</Button>

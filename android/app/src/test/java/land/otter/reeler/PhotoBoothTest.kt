@@ -56,15 +56,69 @@ class PhotoBoothTest {
             assertNull(reloaded.file("../config"))
         }finally{dir.deleteRecursively()}
     }
-    @Test fun libraryRefusesNewCapturesWhenFullRatherThanEvicting(){
+    @Test fun captureBeyondFormerCountAndByteQuotaKeepsEveryOriginal(){
         val dir=Files.createTempDirectory("reeler-capacity").toFile()
         try{
             val library=PhotoLibrary(dir)
-            repeat(PhotoLibrary.MAX_PHOTOS){library.capture(profile(),""){it.write(1);true}}
-            assertFalse(library.canCapture());assertEquals(PhotoLibrary.MAX_PHOTOS,library.all().size)
-            try{library.capture(profile(),""){it.write(2);true};fail("Full library accepted capture")}catch(_:IllegalStateException){}
-            assertEquals(PhotoLibrary.MAX_PHOTOS,PhotoLibrary(dir).all().size)
+            // Use a sparse test JPEG to exceed the previous size restriction
+            // without spending 128 MiB of test disk writes.
+            val first=library.capture(profile(),""){it.write(1);true}
+            java.io.RandomAccessFile(library.file(first.id)!!,"rw").use { it.setLength(129L*1024*1024) }
+            val reloaded=PhotoLibrary(dir)
+            repeat(101){reloaded.capture(profile(),""){it.write(2);true}}
+            assertEquals(102,reloaded.all().size)
+            assertTrue(reloaded.bytes()>128L*1024*1024)
+            assertEquals(129L*1024*1024,reloaded.file(first.id)!!.length())
+            assertEquals(24,reloaded.json().getJSONArray("items").length())
+            assertEquals(6,reloaded.json(96).getJSONArray("items").length())
+            assertEquals(102,PhotoLibrary(dir).all().size)
         }finally{dir.deleteRecursively()}
+    }
+    @Test fun storageFailureUsesSameUploadPipelineFromMemoryEvenWithoutChat(){
+        val dir=Files.createTempFile("reeler-unwritable",".file").toFile()
+        val queue=LinkedBlockingQueue<()->Unit>()
+        val p=profile(true);val config=Config(server="https://mrr.example",profiles=listOf(p))
+        val library=PhotoLibrary(dir)
+        val saved=library.capture(p,config.server){it.write(byteArrayOf(1,2,3));true}
+        assertEquals(PhotoStorage.MEMORY,saved.storage)
+        assertArrayEquals(byteArrayOf(1,2,3),library.source(saved.id)!!.open().use{it.readBytes()})
+        var online=false;var posts=0
+        val sharing=PhotoSharing(library,{config},{online},{text,done->
+            assertTrue(text.contains("https://files.catbox.moe/a.jpg"));posts++;done(null);true
+        },{queue.add(it)},{},{},object:PhotoHost{
+            override fun upload(source:PhotoSource,settings:PhotoSettings):String{
+                assertArrayEquals(byteArrayOf(1,2,3),source.open().use{it.readBytes()})
+                return "https://files.catbox.moe/a.jpg"
+            }
+        })
+        try{
+            sharing.tick();(queue.poll(5,TimeUnit.SECONDS)?:error("Memory upload not attempted"))()
+            assertEquals(PhotoStorage.HOSTED,library.get(saved.id)?.storage)
+            assertEquals(PhotoState.UPLOADED,library.get(saved.id)?.state)
+            assertNull(library.source(saved.id));assertEquals(0,posts)
+            online=true;sharing.tick()
+            assertEquals(PhotoState.SHARED,library.get(saved.id)?.state);assertEquals(1,posts)
+            sharing.tick();assertEquals(1,posts)
+            try{library.capture(profile(),config.server){it.write(1);true};fail("Private photo should not be uploaded")}catch(_:java.io.IOException){}
+        }finally{sharing.close();dir.delete()}
+    }
+    @Test fun failedMemoryUploadsRetainBytesForExplicitRetry(){
+        val path=Files.createTempFile("reeler-unwritable",".file").toFile()
+        val library=PhotoLibrary(path)
+        val p=profile(true);val config=Config(server="https://mrr.example",profiles=listOf(p))
+        val saved=library.capture(p,config.server){it.write(42);true}
+        val queue=LinkedBlockingQueue<()->Unit>()
+        var attempts=0
+        val sharing=PhotoSharing(library,{config},{false},{_,_->error("Unexpected chat post")},{queue.add(it)},{},{},object:PhotoHost{
+            override fun upload(source:PhotoSource,settings:PhotoSettings):String{attempts++;throw java.net.UnknownHostException()}
+        })
+        try{
+            sharing.tick();(queue.poll(5,TimeUnit.SECONDS)?:error("Upload not attempted"))()
+            assertEquals(PhotoState.FAILED,library.get(saved.id)?.state)
+            assertEquals(42,library.source(saved.id)!!.open().use{it.read()})
+            sharing.tick();assertEquals(1,attempts)
+            sharing.retry(saved.id);assertEquals(PhotoState.QUEUED,library.get(saved.id)?.state)
+        }finally{sharing.close();path.delete()}
     }
     @Test fun sharingWaitsForConnectionAndNeverAutomaticallyRepeatsUnconfirmedPost(){
         val dir=Files.createTempDirectory("reeler-share").toFile()
@@ -76,7 +130,7 @@ class PhotoBoothTest {
         val sharing=PhotoSharing(library,{config},{online},{text,done->
             assertTrue(text.contains("https://i.ibb.co/a/photo.jpg"));posts++;done("timeout");true
         },{queued.add(it)},{},{},object:PhotoHost{
-            override fun upload(file:java.io.File,settings:PhotoSettings):String {uploads++;return "https://i.ibb.co/a/photo.jpg"}
+            override fun upload(source:PhotoSource,settings:PhotoSettings):String {uploads++;return "https://i.ibb.co/a/photo.jpg"}
         })
         try{
             sharing.tick();assertEquals(PhotoState.QUEUED,library.get(saved.id)?.state)

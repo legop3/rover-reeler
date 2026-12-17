@@ -236,7 +236,7 @@ class PhotoBoothActivity:Activity() {
             title.text=s.profile.title+"  •  "+effect.label
             return MediaResult(Surface.READY,effect.label,dispatched=true,completed=true)
         }
-        if(!runtime.canCapture())return MediaResult(Surface.READY,"Photo library full or saving. Check Reeler.",completed=true)
+        if(!runtime.canCapture())return MediaResult(Surface.READY,"Previous photo is still saving",completed=true)
         if(latest==null)return MediaResult(Surface.READY,"Wait for the camera frame",completed=true)
         busy=true;val gen=generation
         fun count(n:Int){

@@ -61,7 +61,8 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
 
     private fun enqueue(block:()->Unit) { if(!closed)runCatching { executor.execute { if(!closed)block() } } }
     fun state(): String = snapshot
-    fun photoFile(id:String)=photos.file(id)
+    internal fun photoSource(id:String)=photos.source(id)
+    fun photoPage(offset:Int)=photos.json(offset).toString()
     fun save(raw: String): String {
         val requested = Config.parse(JSONObject(raw))
         return executor.submit<String> {
