@@ -279,6 +279,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button',{name:'Save activity',exact:true}).click();
     await page.getByText('Chat: reeler photo',{exact:true}).waitFor();
     state.photos={...state.photos,total:25,bytes:138412032,revision:1};
+    await page.getByRole('button',{name:'Photos',exact:true}).click();
     await page.getByText('132.0 MB stored locally. No library quota. Local photos are never evicted automatically.',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Older photos',exact:true}).click();
     await page.getByText('Hosted only. No local image was saved.',{exact:true}).waitFor();

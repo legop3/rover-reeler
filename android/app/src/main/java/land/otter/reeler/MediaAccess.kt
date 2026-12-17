@@ -57,6 +57,12 @@ class MediaAccess : AccessibilityService() {
         super.onDestroy()
     }
     private var phonePresentation:TextView?=null
+    internal fun setBeaconPulse(on:Boolean){
+        phonePresentation?.apply {
+            setBackgroundColor(if(on)Color.WHITE else Color.BLACK)
+            setTextColor(if(on)Color.BLACK else Color.WHITE)
+        }
+    }
     /** A trusted accessibility overlay permits touch-through even when fully
      * opaque on Android 12+. Unlike an activity, it does not replace the
      * foreground app or its accessibility tree. No extra service or timers. */

@@ -29,7 +29,7 @@ internal object ChatPresentation {
     }
     // Help is a command directory, not a live diagnostic report. Status,
     // modes and selection responses retain their operational information.
-    fun help(prefix:String,activities:List<ChatActivity>):String = buildList {
+    fun help(prefix:String,activities:List<ChatActivity>,beacon:Boolean=false):String = buildList {
         add("Reeler")
         add("Drive up to the phone and use the buttons.")
         add("")
@@ -38,6 +38,7 @@ internal object ChatPresentation {
         }
         add("$prefix status - Availability")
         add("$prefix stats - Statistics")
+        if(beacon&&activities.none { it.profile.id=="beacon" })add("$prefix beacon - Find Reeler")
     }.joinToString("\n")
     fun readyMessage(title:String,activeControls:Int):String = if(activeControls==3)
         "$title is ready. Drive up and use the physical buttons."

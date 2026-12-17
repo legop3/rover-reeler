@@ -25,7 +25,8 @@ internal class Station(
     private val persist: (Config) -> Unit, private val changed: () -> Unit,
     private val event: (String, Boolean) -> Unit,
     private val announce: (String) -> Unit,
-    private val booth:PhotoBoothRuntime
+    private val booth:PhotoBoothRuntime,
+    private val audience:()->Audience
 ) {
     private val scanner = Executors.newSingleThreadExecutor()
     private val worker = Executors.newSingleThreadExecutor()
@@ -152,21 +153,62 @@ internal class Station(
         }
         return "${m.title}: $state (${activeControls()}/3 physical controls active)"
     }
-    fun chatHelp()=ChatPresentation.help(config().command,activities())
+    fun chatHelp()=ChatPresentation.help(config().command,activities(),config().attention.beacon)
     private fun finishChatRequest(message:String):Boolean {
         if(chatRequested!=mode().id)return false
         chatRequested=null;announce(message);return true
     }
     fun title() = mode().title
+    private val attention=AttentionCycle()
+    val attentionActive get()=attention.run!=null
+    fun canRestoreConfig()=maintenance&&!setupBusy()&&!desktopBusy&&video?.active!=true&&booth.canCapture()
     private fun idleMillis()=(mode().idleSeconds.takeIf { it>0 } ?: config().idleSeconds)*1000L
     private fun remoteViewing(t:Long)=desktopBusy||video?.active==true||t<remoteUntil
     private fun displayHeld(t:Long)=remoteViewing(t)||!booth.canCapture()||booth.countdownActive
     fun phoneOverlay():PhoneOverlay {
         val t=now();val c=config()
         val remote=remoteViewing(t)
+        val run=attention.run
+        if(run!=null&&power.isInteractive&&!keyguard.isKeyguardLocked&&!remote){
+            val message=if(run.kind==AttentionKind.BEACON)if(run.settings.screen)"HERE!" else null else {
+                val a=audience()
+                val prompts=buildList {
+                    add("Drive\nover!")
+                    add("Press a\nbutton")
+                    add("Chat:\n${c.command}")
+                    c.profiles.filter { it.enabled }.forEach { add(it.title) }
+                    if(a.connected&&a.drivers>0)add("${a.drivers}\ndriving")
+                    if(a.objective.isNotBlank())add(a.objective)
+                }
+                prompts[((t-run.start)/3000L%prompts.size).toInt()]
+            }
+            return PhoneOverlay(false,message,run)
+        }
         val presentation=if(updateSuspended||!controllerEnabled()||keyguard.isKeyguardLocked)null else
             cycle.presentation(t,idleMillis(),power.isInteractive,displayHeld(t)||pending!=null,remote,c.command)
         return PhoneOverlay(maintenance,presentation)
+    }
+    private fun startAttention(kind:AttentionKind,t:Long):Boolean {
+        if(!enabled()||workerBusy||remoteViewing(t)||pending!=null||!booth.canCapture()||booth.countdownActive)return false
+        val s=config().attention
+        if(!attention.start(kind,t,!power.isInteractive,s))return false
+        if(mode().kind==ActivityKind.PHOTO_BOOTH){booth.deactivate();startupPending=true;cycle.preparing()}
+        presses.reset();displayIntent++
+        if(!power.isInteractive||keyguard.isKeyguardLocked){
+            cycle.wake(t)
+            job({allowed->val result=wakeForActivity(allowed,true);MediaResult(Surface.UNKNOWN,result.message,completed=result.ok)},
+                {result->if(result.completed)cycle.preparing() else {attention.stop();cycle.failed(now(),true);event("Attention wake failed: ${result.message}",false)}})
+        }
+        changed()
+        return true
+    }
+    fun beacon():String=if(startAttention(AttentionKind.BEACON,now()))"Beacon started for ${config().attention.beaconSeconds} seconds." else "Beacon unavailable or cooling down."
+    private fun finishAttention(t:Long,interacted:Boolean){
+        val run=attention.stop() ?: return
+        if(!interacted&&run.wasAsleep)cycle.expireIdle(t,idleMillis()) else cycle.touch(t)
+        nextProbe=0
+        attention.defer(t,config().attention)
+        changed()
     }
     fun saveProfile(profile: ActivityProfile,previousId: String) {
         check(maintenance && !setupBusy()) { "Enter maintenance and finish the current setup operation first" }
@@ -403,6 +445,7 @@ internal class Station(
         config().bindings.size == Control.entries.size
     private fun enabled() = controllerEnabled() && (mode().kind!=ActivityKind.EXTERNAL || MediaAccess.connected != null) && available(mode())
     private fun remoteInteraction(t:Long,wake:Boolean){
+        finishAttention(t,true)
         cycle.touch(t);remoteUntil=t+2000;displayIntent++
         if(wake&&!maintenance&&(!power.isInteractive||keyguard.isKeyguardLocked||cycle.phase==DisplayCycle.Phase.SLEEPING)){
             cycle.wake(t);presses.reset();nextProbe=0;startupPending=true
@@ -411,20 +454,21 @@ internal class Station(
     private fun observeDisplay(t:Long){
         if(cycle.observe(t,power.isInteractive)){
             epoch++;presses.reset();runtime(mode()).deactivate();startupPending=true;nextProbe=0
-            status="Asleep";recoveryNotice.reset()
+            status="Asleep";recoveryNotice.reset();attention.stop();attention.defer(t,config().attention)
         }
     }
     private fun cancel() {
         epoch++; displayIntent++; booth.deactivate(); presses.reset(); nextProbe = 0L
         cycle.reset(now(),maintenance,power.isInteractive); startupPending = true; chatRequested=null
-        recoveryNotice.reset();actionFailures.clear()
+        recoveryNotice.reset();actionFailures.clear();attention.stop();attention.defer(now(),config().attention)
     }
     fun initialize() {
         initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; cycle.reset(now(),maintenance,power.isInteractive); refreshApps(); ble.start(); changed()
     }
-    fun configurationChanged() { changed() }
+    fun configurationChanged() { if(attentionActive)finishAttention(now(),true);attention.defer(now(),config().attention);changed() }
     fun updateBlocker(automatic:Boolean):String?=when {
         updateSuspended -> "Update already in progress"
+        attentionActive -> "Waiting for beacon or attract mode"
         workerBusy||desktopBusy||scanning||pending!=null||learning!=null||testUntil>now() -> "Waiting for current controller or phone operation"
         video?.active==true -> "Close the live phone screen before updating"
         automatic&&power.isInteractive -> "Waiting for the phone to sleep"
@@ -584,6 +628,7 @@ internal class Station(
         if (!controllerEnabled()) return
         observeDisplay(t)
         if(t-received>=PressGate.LIVE_TTL){inputOverflow.incrementAndGet();return}
+        if(attentionActive){finishAttention(t,true);if(!power.isInteractive)cycle.wake(t);advanceActivity();return}
         when(cycle.input(t,received,power.isInteractive,keyguard.isKeyguardLocked)){
             DisplayCycle.Input.WAKE -> {
                 displayIntent++;presses.reset();nextProbe=0;startupPending=true
@@ -690,6 +735,13 @@ internal class Station(
             changed()
         }
         val awake=power.isInteractive
+        if(attentionActive){
+            if(attention.run?.expired(t)==true||!enabled()||remoteViewing(t))finishAttention(t,false)
+            else return
+        }
+        if(!awake&&!cycle.wantsWake&&attention.due(t,config().attention,audience())){
+            if(startAttention(AttentionKind.ATTRACT,t))return
+        }
         val held=displayHeld(t)
         if(held)cycle.touch(t)
         if(!awake&&!cycle.wantsWake){
@@ -698,7 +750,7 @@ internal class Station(
         }
         if(cycle.shouldSleep(t,idleMillis(),awake,held)&&pending==null){
             if(t<nextSleep)return
-            nextSleep=t+5000;cycle.sleeping();presses.reset();runtime(mode()).deactivate();startupPending=true
+            nextSleep=t+5000;attention.defer(t,config().attention);cycle.sleeping();presses.reset();runtime(mode()).deactivate();startupPending=true
             recoveryNotice.reset()
             val intent=displayIntent
             job({ allowed ->

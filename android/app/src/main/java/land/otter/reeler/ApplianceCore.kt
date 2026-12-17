@@ -43,7 +43,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
     private val booth=PhotoBoothRuntime(context,root,photos,{config.server},{enqueue { publish() }},
         {enqueue { log("Photo Booth captured a photo");publish() }})
     private val station = Station(context, executor, root, { config }, { rootOk && root.alive && configError == null },
-        ::persistStation, ::stationChanged, ::stationEvent, mrr::send, booth)
+        ::persistStation, ::stationChanged, ::stationEvent, mrr::send, booth,mrr::audience)
     private val updater=AppUpdater(context,root,::enqueue,::publish,{config.autoUpdate},
         ::updateBlocker,::suspendForUpdate,station::resumeAfterUpdateFailure,::log)
     private var lastOverlay:PhoneOverlay?=null
@@ -148,7 +148,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
                 "clear" -> station.clear(Control.valueOf(j.getString("control")))
                 "test" -> station.test()
                 "restoreConfig" -> {
-                    check(station.maintenance&&!station.setupBusy()) { "Enter maintenance and finish setup before restoring" }
+                    check(station.canRestoreConfig()) { "Enter maintenance and finish setup before restoring" }
                     val backup=j.getJSONObject("backup")
                     require(backup.getInt("backupVersion")==1) { "Unsupported backup version" }
                     val data=backup.getJSONObject("config")
@@ -160,6 +160,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
                     repairPermissions(force=true)
                     log("Configuration restored in maintenance")
                 }
+                "beacon" -> check(station.beacon().startsWith("Beacon started")) { "Beacon unavailable or cooling down" }
                 "retryPhoto" -> sharing.retry(j.getString("id"))
                 "deletePhoto" -> photos.delete(j.getString("id"))
                 else -> throw IllegalArgumentException("Unknown station operation")
@@ -244,7 +245,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
     }
 
     private fun updateOverlay() {
-        val next=if(rootOk&&root.alive&&config.overlay&&Settings.canDrawOverlays(context)&&!updater.installing)station.phoneOverlay() else null
+        val next=if(rootOk&&root.alive&&!updater.installing&&(config.overlay&&Settings.canDrawOverlays(context)||station.attentionActive))station.phoneOverlay() else null
         val access=MediaAccess.connected
         if(next!=lastOverlay||access!==lastOverlayAccess){lastOverlay=next;lastOverlayAccess=access;overlayChanged(next)}
     }
@@ -291,6 +292,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
         "modes" -> station.modes()
         "stats" -> station.stats()+"\nPhoto library: ${photos.all().size} saved, ${photos.all().count { it.state==PhotoState.SHARED }} shared."
         "help" -> station.chatHelp()
+        "beacon" -> if(updater.installing)"Reeler is installing an update" else if(config.profiles.any { it.id=="beacon" })runCatching { station.select(command,publicRequest=true) }.getOrElse { it.message ?: "Activity unavailable" } else station.beacon()
         else -> if(updater.installing)"Reeler is installing an update" else runCatching { station.select(command,publicRequest=true) }.getOrElse { it.message ?: "Activity unavailable" }
     }
     private fun log(message: String) {
@@ -307,7 +309,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
             put("root", rootOk); put("rootStatus", rootStatus)
             put("overlayAvailable", Settings.canDrawOverlays(context))
             put("provisioning",provisioning.json(config.overlay,rootBusy||provisionBusy,provisionErrors))
-            put("mrr", mrr.state); put("mrrReady", mrr.ready); put("serverMode", mrr.mode ?: JSONObject.NULL)
+            put("mrr", mrr.state); put("mrrReady", mrr.ready); put("serverMode", mrr.mode ?: JSONObject.NULL);put("audience",mrr.audience().json())
             put("activity", station.title()); put("station", station.json()); put("battery", battery.percent ?: JSONObject.NULL)
             put("charging", battery.charging); put("plugged", battery.plugged); put("temperature", battery.temperature ?: JSONObject.NULL)
             put("screenOn", context.getSystemService(PowerManager::class.java).isInteractive)

@@ -32,6 +32,7 @@ class MrrClient(
     var ready = false
         private set
     val mode: String? get() = session?.get("mode")?.asText()
+    internal fun audience()=Audience.from(session.takeIf { ready&&!resyncPending })
 
     fun configure(next: Config, root: Boolean) {
         val same = config.server == next.server && config.nickname == next.nickname &&

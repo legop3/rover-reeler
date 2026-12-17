@@ -26,8 +26,8 @@ const Input = ({ value, onChange, ...props }) => <input className="field-input m
 const Check = ({ label, checked, onChange, disabled }) => <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-5" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />{label}</label>;
 const Muted = ({ children }) => <p className="text-sm text-slate-400">{children}</p>;
 const editable = config => Object.fromEntries(['server', 'nickname', 'command', 'alerts', 'lowBattery',
-  'criticalBattery', 'hotBattery', 'overlay', 'idleSeconds', 'feedback', 'powerAnnouncements'].map(key => [key, config[key] ??
-    ({ idleSeconds: 120, feedback: true, powerAnnouncements: 'ALL' })[key]]));
+  'criticalBattery', 'hotBattery', 'overlay', 'idleSeconds', 'feedback', 'powerAnnouncements','attention'].map(key => [key, config[key] ??
+    ({ idleSeconds: 120, feedback: true, powerAnnouncements: 'ALL', attention:{beacon:true,beaconSeconds:30,screen:true,torch:true,beep:true,attract:false,intervalSeconds:300,attractSeconds:15,audienceOnly:true,attractSound:false} })[key]]));
 function readTheme() {
   try { return normalizePageThemeKey(localStorage.getItem('reeler-theme')); } catch { return 'black'; }
 }
@@ -78,6 +78,7 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
     ['Temperature', s.temperature == null ? 'Unknown' : s.temperature + ' °C'],
     ['Activity', s.activity], ['Display', s.screenOn ? 'On' : 'Asleep'],
     ['Server mode', s.serverMode || 'Unknown'],
+    ['MRR drivers',s.audience?.connected?s.audience.drivers:'Unknown'],
     ['Phone uptime', Math.floor(s.uptime / 3600) + 'h ' + Math.floor(s.uptime / 60) % 60 + 'm'],
   ];
   return <>
@@ -98,6 +99,7 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
       <Muted>{s.station.bindings.filter(b => b.binding).length}/3 controls learned · {s.station.bindings.filter(b => b.connected).length}/3 connected</Muted>
       <Muted>{s.station.accessibility ? 'Media accessibility connected' : 'Waiting for automatic accessibility setup. See Root access.'}</Muted>
       <div className="flex flex-wrap gap-2">
+        <Button disabled={busy||!online||s.station.maintenance||!s.config.attention?.beacon} onClick={()=>operate('beacon')}>Start beacon</Button>
         {s.station.maintenance
           ? <Button disabled={busy || !online || !s.root || !(s.station.canResume ?? (s.station.accessibility && !s.station.bindings.some(b => !b.binding) && s.station.available.some(m => m.id === s.station.activity && m.available)))} onClick={() => operate('resume')}>Resume appliance</Button>
           : <Button disabled={busy || !online} onClick={() => operate('maintenance')}>Enter maintenance</Button>}
@@ -132,7 +134,7 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
           <Field label="Bot nickname"><Input name="nickname" maxLength={32} required value={draft.nickname} onChange={v => edit('nickname', v)} /></Field>
           <Field label="Command name"><Input name="command" maxLength={24} required value={draft.command} onChange={v => edit('command', v)} /></Field>
         </div>
-        <Muted>Chat commands: {draft.command} shows the current activity, physical button actions and exact activity commands. Use {draft.command} status for availability, {draft.command} modes for the activity list and {draft.command} stats for usage. Resume maintenance here, not in chat.</Muted>
+        <Muted>Chat commands: {draft.command} lists available activity commands. Use the beacon command to locate the station if enabled. Use {draft.command} status for availability, {draft.command} modes for the activity list and {draft.command} stats for usage. Resume maintenance here, not in chat.</Muted>
       </Card>
       <Card title="Health alerts">
         <Check label="Announce appliance health in MRR chat" checked={draft.alerts} onChange={v => edit('alerts', v)} />
@@ -159,6 +161,11 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
           value={draft.idleSeconds} onChange={v => edit('idleSeconds', v === '' ? '' : Number(v))} /></Field>
         <Muted>Physical input resets the idle timer. Live screen viewing and photo capture hold the display. The first press after sleep only wakes the phone; press again once the activity is ready.</Muted>
         <Check label="Play sound feedback on accepted physical presses" checked={draft.feedback} onChange={v => edit('feedback', v)} />
+      </Card>
+      <Card title="Beacon and attract mode">
+        <Muted>Beacon helps rovers locate the phone. Flashes are limited to two per second; avoid use near people sensitive to flashing lights.</Muted>
+        {[['beacon','Enable chat beacon'],['screen','Flash screen'],['torch','Flash camera light'],['beep','Play beacon beeps'],['attract','Enable periodic attract mode'],['audienceOnly','Only attract when MRR has drivers'],['attractSound','Play attract sound']].map(([key,label])=><Check key={key} label={label} checked={!!draft.attention?.[key]} onChange={v=>edit('attention',{...draft.attention,[key]:v})}/>)}
+        {[['beaconSeconds','Beacon duration (seconds)',5,30],['intervalSeconds','Attract interval (seconds)',60,86400],['attractSeconds','Attract duration (seconds)',5,30]].map(([key,label,min,max])=><Field key={key} label={label}><Input type="number" min={min} max={max} value={draft.attention?.[key]??min} onChange={v=>edit('attention',{...draft.attention,[key]:Number(v)})}/></Field>)}
       </Card>
       <Card title="Onscreen controls">
         <Check label="Show appliance status and floating maintenance / resume button" checked={draft.overlay} onChange={v => edit('overlay', v)} />

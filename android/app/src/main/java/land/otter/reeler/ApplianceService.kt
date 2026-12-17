@@ -33,6 +33,7 @@ class ApplianceService : Service() {
     private var presentationOwner:MediaAccess?=null
     private var destroyed = false
     private var maintenance = true
+    private val signals by lazy { AttentionSignals(this) { on -> presentationOwner?.setBeaconPulse(on) } }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
@@ -42,6 +43,7 @@ class ApplianceService : Service() {
         val appliance = ApplianceCore(this) { state -> handler.post { if(!destroyed){
             maintenance=state?.maintenance ?: true
             val presented=setPresentation(state?.message)
+            signals.update(state?.attention)
             setOverlay(state!=null&&!presented)
         } } }
         core = appliance
@@ -122,6 +124,7 @@ class ApplianceService : Service() {
     override fun onDestroy() {
         destroyed = true
         setOverlay(false)
+        signals.update(null)
         setPresentation(null)
         server?.stop()
         core?.close()

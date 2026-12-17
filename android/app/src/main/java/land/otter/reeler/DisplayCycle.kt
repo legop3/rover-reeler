@@ -79,6 +79,7 @@ internal class DisplayCycle {
             else -> null
         }
     }
+    fun expireIdle(now:Long,idle:Long){lastInteraction=now-idle}
     fun sleeping(){phase=Phase.SLEEPING;readySince=0}
     fun asleep(){phase=Phase.ASLEEP;readySince=0;retryAt=0;failures=0}
     fun preparing(){phase=Phase.PREPARING;readySince=0}
@@ -93,4 +94,4 @@ internal class DisplayCycle {
     }
 }
 
-internal data class PhoneOverlay(val maintenance:Boolean,val message:String?)
+internal data class PhoneOverlay(val maintenance:Boolean,val message:String?,val attention:AttentionRun?=null)
