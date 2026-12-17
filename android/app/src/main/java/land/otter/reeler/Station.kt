@@ -74,11 +74,18 @@ class Station(
     private var startupPending = true
     private var setupStatus = ""
     private var setupProfile = ""
-    private var frameSequence=0L
-    private data class FrameRef(val id:Long,val width:Int,val height:Int,val captured:Long)
-    private val frames=LinkedHashMap<Long,FrameRef>()
+    private var video:RootAccess.VideoStream?=null
+    @Suppress("DEPRECATION")
+    private fun screenSize()=Point().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(it) }
+    fun openVideo():RootAccess.VideoStream {
+        check(maintenance && rootOk()) { "Enter maintenance and grant root to use the phone screen" }
+        check(power.isInteractive) { "Display asleep. Use Wake screen." }
+        video?.close()
+        val size=screenSize()
+        return root.startVideo(size.x,size.y).also { video=it }
+    }
     private var desktopOperation:String?=null
-    private fun setupBusy()=workerBusy && desktopOperation!="frame"
+    private fun setupBusy()=workerBusy
     private fun refreshApps() {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val pm = context.packageManager
@@ -155,16 +162,16 @@ class Station(
             val app=applications.firstOrNull { it.packageId==packageId } ?: error("Select an installed app")
             ActivityProfile("teaching",app.label.take(60).ifBlank { app.packageId.take(60) },app.packageId)
         } else null
-        val frame=frames[j.optLong("frame",-1)]
         val gesture=if(operation in setOf("gesture","teach","readyTarget")) {
-            check(frame!=null && j.getLong("frame")==frame.id && now()-frame.captured<15000) { "Screen changed or is stale. Refresh the preview and try again." }
-            @Suppress("DEPRECATION")
-            val size=Point().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(it) }
-            check(size.x==frame.width && size.y==frame.height) { "Display orientation or size changed. Refresh the preview." }
-            ScreenGesture.parse(j,frame.width,frame.height)
+            val stream=video
+            check(stream!=null && stream.active && j.optInt("stream",-1)==stream.token) { "Phone video disconnected. Wait for the preview to reconnect." }
+            val size=screenSize()
+            check(size.x==stream.width && size.y==stream.height) {
+                stream.close()
+                "Display orientation changed. Wait for the preview to reconnect."
+            }
+            ScreenGesture.parse(j,stream.width,stream.height)
         } else null
-        if(operation!="frame" && operation!="readyTarget") frames.clear()
-        val id=++frameSequence
         val token=epoch
         desktopOperation=operation
         workerBusy=true
@@ -173,10 +180,6 @@ class Station(
             val response=runCatching {
                 check(allowed()) { "Maintenance ended" }
                 when(operation) {
-                    "frame" -> {
-                        check(power.isInteractive) { "Display asleep. Use Wake screen." }
-                        DesktopFrame.capture(root,id).json()
-                    }
                     "wake" -> {
                         val r=root.screen(true); check(r.ok) { r.message }; JSONObject().put("message","Display wake requested")
                     }
@@ -229,10 +232,21 @@ class Station(
                         val target=service.teachReady(selected ?: error("Choose an app"),gesture ?: error("Missing point"))
                         JSONObject().put("target",target).put("message","Ready screen learned")
                     }
-                    "teach" -> {
+                    "testAction" -> {
                         val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
                         val app=selected ?: error("Choose an app")
-                        val step=service.teachGesture(app,gesture ?: error("Missing gesture"))
+                        val steps=ActionStep.sequence(j.getJSONArray("steps"))
+                        check(steps.isNotEmpty()) { "Add an action first" }
+                        val run=service.runSequence(app,steps,root,allowed)
+                        check(run.completed && run.dispatched) { run.message }
+                        JSONObject().put("message","Test action completed")
+                    }
+                    "teach", "teachPhysical" -> {
+                        val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
+                        val app=selected ?: error("Choose an app")
+                        val demonstrated=if(operation=="teachPhysical") service.capturePhysicalGesture(app,allowed)
+                            else gesture ?: error("Missing gesture")
+                        val step=service.teachGesture(app,demonstrated,j.optBoolean("semantic",false))
                         val run=service.runSequence(app,listOf(step),root,allowed)
                         check(run.completed && run.dispatched) { run.message }
                         JSONObject().put("step",step.json()).put("message","Action demonstrated")
@@ -244,10 +258,6 @@ class Station(
                 workerBusy=false; desktopOperation=null
                 if(epoch!=token) result.completeExceptionally(IllegalStateException("Maintenance ended"))
                 else response.onSuccess { value ->
-                    if(operation=="frame") {
-                        frames[id]=FrameRef(id,value.getInt("width"),value.getInt("height"),now())
-                        while(frames.size>4) frames.remove(frames.keys.first())
-                    }
                     result.complete(value)
                 }.onFailure { error -> result.completeExceptionally(error) }
                 changed()
@@ -257,7 +267,7 @@ class Station(
     private fun enabled() = initialized && config().armed && !maintenance && rootOk() &&
         config().bindings.size == Control.entries.size && MediaAccess.connected != null && available(mode())
     private fun cancel() {
-        epoch++; frames.clear(); presses.reset(); ready = false; nextProbe = 0L; retries = 0
+        epoch++; video?.close(); video=null; presses.reset(); ready = false; nextProbe = 0L; retries = 0
         lastLaunch = -10000L; startupPending = true
     }
     fun initialize() {

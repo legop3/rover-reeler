@@ -6,6 +6,9 @@ import android.content.ComponentName
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -22,6 +25,54 @@ class RootAccess(private val context: Context) : AutoCloseable {
     private val sequence = AtomicInteger()
     private val requests = ConcurrentHashMap<Int, Request>()
     private val listeners = ConcurrentHashMap<Int, Listener>()
+    private val videos = ConcurrentHashMap<Int, VideoStream>()
+    // Never let a slow HTTP client block the broker reader. On overflow
+    // terminate the whole stream instead of dropping arbitrary H.264 bytes.
+    class VideoStream(val token:Int,val width:Int,val height:Int,private val stop:()->Unit):InputStream() {
+        private val queue=ArrayBlockingQueue<ByteArray>(256)
+        private val ended=AtomicBoolean(false)
+        private var current=ByteArray(0)
+        private var offset=0
+        val active get()=!ended.get()
+        fun offer(bytes:ByteArray) { if(active && !queue.offer(bytes)) close() }
+        fun finish() { if(ended.compareAndSet(false,true)) { queue.clear(); queue.offer(ByteArray(0)) } }
+        override fun close() { if(active) { finish(); stop() } }
+        override fun read():Int { val b=ByteArray(1); return if(read(b,0,1)<0) -1 else b[0].toInt() and 255 }
+        override fun read(b:ByteArray,off:Int,len:Int):Int {
+            if(len==0)return 0
+            if(!active)return -1
+            if(offset>=current.size) {
+                current=queue.poll(30,TimeUnit.SECONDS) ?: run { close(); return -1 }
+                offset=0
+                if(current.isEmpty() || !active)return -1
+            }
+            val n=minOf(len,current.size-offset)
+            current.copyInto(b,off,offset,offset+n);offset+=n
+            return n
+        }
+    }
+    fun startVideo(width:Int,height:Int):VideoStream {
+        val token=sequence.incrementAndGet()
+        videos.values.toList().forEach { it.close() }
+        val video=VideoStream(token,width,height) {
+            videos.remove(token)
+            runCatching {
+                val (id,req)=submit("stopvideo $token")
+                req.future.whenComplete { _,_->requests.remove(id) }
+            }
+        }
+        videos[token]=video
+        try {
+            val scale=minOf(1.0,960.0/maxOf(width,height))
+            fun even(n:Int)=((n*scale).toInt()/2*2).coerceAtLeast(16)
+            val (id,req)=submit("video $token ${even(width)} ${even(height)}")
+            req.future.whenComplete { reply,error->
+                if(error!=null || reply.code!=0) videos.remove(token)?.finish()
+                requests.remove(id)
+            }
+        } catch(e:Exception) { videos.remove(token);video.finish();throw e }
+        return video
+    }
     @Volatile private var process: Process? = null
     private val mutex = Any()
     val alive: Boolean get() = process?.isAlive == true
@@ -49,6 +100,8 @@ class RootAccess(private val context: Context) : AutoCloseable {
                                 if (code != null) listeners[id]?.press?.invoke(code)
                             }
                             "X" -> listeners.remove(id)?.stopped?.invoke()
+                            "V" -> videos[id]?.offer(Base64.decode(value,Base64.DEFAULT))
+                            "E" -> videos.remove(id)?.finish()
                         }
                     }
                 }
@@ -64,6 +117,7 @@ class RootAccess(private val context: Context) : AutoCloseable {
         runCatching { old?.outputStream?.close() }; old?.destroy()
         requests.values.forEach { it.future.completeExceptionally(IllegalStateException("Root session disconnected")) }
         requests.clear()
+        videos.values.forEach { it.finish() }; videos.clear()
         val callbacks = listeners.values.toList(); listeners.clear()
         callbacks.forEach { it.stopped() }
     }

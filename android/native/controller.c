@@ -140,7 +140,7 @@ static void input_event(struct grab *g) {
 // Child output is multiplexed into request rows, never into protocol commands.
 // Binary screenshot chunks are individually base64 encoded, so partial reads
 // need no special framing. Standard Android screencap respects secure surfaces.
-static void emit_binary(unsigned req,const unsigned char *data,size_t n) {
+static void emit_binary(char type,unsigned req,const unsigned char *data,size_t n) {
     static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     char out[4097]; size_t j=0;
     for(size_t i=0;i<n;i+=3) {
@@ -149,7 +149,7 @@ static void emit_binary(unsigned req,const unsigned char *data,size_t n) {
         out[j++]=i+1<n?alphabet[((b&15)<<2)|(c>>6)]:'=';
         out[j++]=i+2<n?alphabet[c&63]:'=';
     }
-    out[j]=0; printf("D %u %s\n",req,out);
+    out[j]=0; printf("%c %u %s\n",type,req,out);
 }
 static int64_t milliseconds(void) {
     struct timespec t;
@@ -201,7 +201,7 @@ static int run(unsigned req,char *const argv[],int binary) {
                 bytes+=(size_t)count;
                 if(binary){
                     if(bytes>12u*1024u*1024u){failed=1;break;}
-                    emit_binary(req,buffer,(size_t)count);
+                    emit_binary('D',req,buffer,(size_t)count);
                 } else for(ssize_t i=0;i<count&&used<sizeof(diagnostic)-1;i++){
                     unsigned char ch=buffer[i]; diagnostic[used++]=(ch<32||ch==127)?' ':ch;
                 }
@@ -232,6 +232,47 @@ static int integer(const char *s,int min,int max){
     errno=0;long n=strtol(s,NULL,10);
     return !errno&&n>=min&&n<=max;
 }
+// A single continuous encoder, independent of the command worker. Its pipe
+// is drained by the same broker poll loop; no per-frame process or root grant.
+static int video_fd=-1;
+static pid_t video_pid=-1;
+static unsigned video_token=0;
+static void stop_video(int notify) {
+    if(video_fd>=0) close(video_fd);
+    video_fd=-1;
+    if(video_pid>0) {
+        kill(video_pid,SIGKILL);
+        while(waitpid(video_pid,NULL,0)<0 && errno==EINTR) {}
+    }
+    video_pid=-1;
+    if(notify && video_token) printf("E %u\n",video_token);
+    video_token=0;
+}
+static int start_video(unsigned token,const char *width,const char *height) {
+    if(!token || !integer(width,16,1920) || !integer(height,16,1920)) return 2;
+    stop_video(1);
+    char size[32];
+    snprintf(size,sizeof(size),"%sx%s",width,height);
+    int fd[2];
+    if(pipe(fd)) return 1;
+    fcntl(fd[0],F_SETFD,FD_CLOEXEC);
+    fcntl(fd[1],F_SETFD,FD_CLOEXEC);
+    pid_t pid=fork();
+    if(pid<0){close(fd[0]);close(fd[1]);return 1;}
+    if(pid==0){
+        close(fd[0]);
+        int null=open("/dev/null",O_RDWR);
+        if(null<0) _exit(126);
+        dup2(null,0); dup2(fd[1],1); dup2(null,2);
+        if(null>2) close(null);
+        if(fd[1]>2) close(fd[1]);
+        char *args[]={"/system/bin/screenrecord","--output-format=h264","--size",size,
+            "--bit-rate","2500000","--time-limit","180","-",NULL};
+        execv(args[0],args); _exit(127);
+    }
+    close(fd[1]); video_fd=fd[0]; video_pid=pid; video_token=token;
+    return 0;
+}
 static void command(char *line) {
     unsigned req=0, token=0;
     char op[32]={0}, a[256]={0}, b[256]={0};
@@ -253,6 +294,12 @@ static void command(char *line) {
     } else if (!strcmp(op,"launch") && fields==3 && component_ok(a)) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",a,NULL};
         result=run(req,args,0);
+    } else if (!strcmp(op,"video") && fields==4 && sscanf(a,"%u",&token)==1) {
+        char height[16]={0};
+        if(sscanf(line,"%*u %*s %*s %*s %15s",height)==1) result=start_video(token,b,height);
+    } else if (!strcmp(op,"stopvideo") && fields==3 && sscanf(a,"%u",&token)==1) {
+        if(token==video_token) stop_video(1);
+        result=0;
     } else if (!strcmp(op,"snapshot") && fields==2) {
         char *args[]={"/system/bin/screencap","-p",NULL};
         result=run(req,args,1);
@@ -291,10 +338,12 @@ static int serve(void) {
     for(int i=0;i<MAX_GRABS;i++) grabs[i].fd=-1;
     char line[1024]; size_t length=0; int overflow=0;
     for (;;) {
-        struct pollfd fds[MAX_GRABS+1];
+        struct pollfd fds[MAX_GRABS+2];
         fds[0]=(struct pollfd){STDIN_FILENO,POLLIN,0};
         for(int i=0;i<MAX_GRABS;i++) fds[i+1]=(struct pollfd){grabs[i].fd,POLLIN,0};
-        int n=poll(fds,MAX_GRABS+1,-1);
+        fds[MAX_GRABS+1]=(struct pollfd){video_fd,POLLIN,0};
+        unsigned polled_video=video_token;
+        int n=poll(fds,MAX_GRABS+2,-1);
         if(n<0) { if(errno==EINTR) continue; break; }
         if(fds[0].revents & (POLLHUP|POLLERR|POLLNVAL)) break;
         if(fds[0].revents & POLLIN) {
@@ -308,12 +357,21 @@ static int serve(void) {
                 else overflow=1;
             }
         }
+        if(video_fd>=0 && polled_video==video_token && fds[MAX_GRABS+1].fd==video_fd) {
+            if(fds[MAX_GRABS+1].revents & (POLLIN|POLLHUP|POLLERR|POLLNVAL)) {
+                unsigned char buffer[3072];
+                ssize_t count=read(video_fd,buffer,sizeof(buffer));
+                if(count>0) emit_binary('V',video_token,buffer,(size_t)count);
+                else if(count==0 || (errno!=EINTR && errno!=EAGAIN)) stop_video(1);
+            }
+        }
         for(int i=0;i<MAX_GRABS;i++) {
             if(grabs[i].fd<0 || fds[i+1].fd!=grabs[i].fd) continue;
             if(fds[i+1].revents & (POLLERR|POLLHUP|POLLNVAL)) release(&grabs[i],1);
             else if(fds[i+1].revents & POLLIN) input_event(&grabs[i]);
         }
     }
+    stop_video(0);
     for(int i=0;i<MAX_GRABS;i++) release(&grabs[i],0);
     return 0;
 }

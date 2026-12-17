@@ -40,6 +40,14 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                     "/api/config" -> response(Response.Status.OK, "application/json", core.save(body))
                     "/api/station" -> response(Response.Status.OK, "application/json", core.operate(body))
                     "/api/desktop" -> response(Response.Status.OK, "application/json", core.desktop(body))
+                    "/api/video" -> {
+                        val stream=core.openVideo()
+                        newChunkedResponse(Response.Status.OK,"video/h264",stream).apply {
+                            addHeader("Cache-Control","no-store")
+                            addHeader("X-Reeler-Stream",stream.token.toString())
+                            addHeader("X-Content-Type-Options","nosniff")
+                        }
+                    }
                     "/api/root/check" -> { core.retryRoot(); json(Response.Status.ACCEPTED, JSONObject().put("accepted", true)) }
                     else -> json(Response.Status.NOT_FOUND, error("Not found"))
                 }
@@ -57,7 +65,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
         newFixedLengthResponse(status, mime, text).apply {
             addHeader("Cache-Control", "no-store")
             addHeader("X-Content-Type-Options", "nosniff")
-            addHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+            addHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
             addHeader("X-Frame-Options", "DENY")
         }
 }

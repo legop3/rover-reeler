@@ -4,6 +4,7 @@ import CardFrame from '@mrr/components/CardFrame/index.jsx';
 import { PAGE_THEME_OPTIONS, getPageThemeClass, normalizePageThemeKey } from '@mrr/themes/catalog.js';
 import { themeGapClass } from '@mrr/themes/layout.js';
 import { api } from './api.js';
+import JMuxer from 'jmuxer';
 import './style.css';
 
 const Button = ({ children, ...props }) => <button type="button" className="button-dark px-3 py-2 disabled:opacity-50" {...props}>{children}</button>;
@@ -159,6 +160,13 @@ function Controller({ s, operate, busy, online }) {
 const controls = [['startup','Startup navigation'],['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
 const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,readyTarget:'',startup:[],buttons:{},sounds:{}});
 const delayStep = duration => ({kind:'WAIT',duration});
+const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:300});
+const commonActions=[
+  ['Swipe up',swipeStep(50,80,50,20)],['Swipe down',swipeStep(50,20,50,80)],
+  ['Swipe left',swipeStep(80,50,20,50)],['Swipe right',swipeStep(20,50,80,50)],
+  ['Back',{kind:'KEY',key:4}],['Play / pause',{kind:'KEY',key:85}],
+  ['Wait one second',delayStep(1000)]
+];
 function stepName(step) {
   if(step.kind==='WAIT') return 'Wait '+(step.duration/1000)+' s';
   if(step.kind==='CLICK') return 'Click a learned control';
@@ -171,87 +179,108 @@ function stepName(step) {
 /** One screen surface for human maintenance and visual teaching. Pointer
  * coordinates are derived from the rendered phone image, never typed. */
 function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,limitReached=false}) {
-  const [frame,setFrame]=useState(null),[working,setWorking]=useState(false),[message,setMessage]=useState('');
-  const [started,setStarted]=useState(false);
-  const image=useRef(null),pointer=useRef(null),inFlight=useRef(null),alive=useRef(false),manual=useRef(false);
-  const [text,setText]=useState(''),[key,setKey]=useState(66);
-  async function call(body) {
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
-    try {return await api('desktop',body,controller.signal);}
-    finally {clearTimeout(timer);}
-  }
+  const [working,setWorking]=useState(false),[message,setMessage]=useState('');
+  const [started,setStarted]=useState(true),[stream,setStream]=useState(0),[videoStatus,setVideoStatus]=useState('Connecting');
+  const video=useRef(null),pointer=useRef(null),manual=useRef(false),alive=useRef(false);
+  const [text,setText]=useState(''),[key,setKey]=useState(66),[semantic,setSemantic]=useState(false);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
-    alive.current=true;
-    return ()=>{alive.current=false;pointer.current=null;};
-  },[]);
-  useEffect(()=>{
-    if(!enabled||!started) return;
-    let live=true;
-    async function refresh(){
-      if(!live||document.hidden||manual.current||pointer.current||inFlight.current)return;
-      const promise=call({operation:'frame'});
-      inFlight.current=promise;
-      try {
-        const next=await promise;
-        if(live&&!pointer.current&&!manual.current){setFrame(next);setMessage(m=>m.startsWith('Screen: ')?'':m);}
-      } catch(e) {if(live&&!manual.current)setMessage('Screen: '+e.message);}
-      finally {if(inFlight.current===promise)inFlight.current=null;}
+    if(!enabled||!started)return;
+    let live=true,controller,muxer,retry;
+    const cleanup=()=>{
+      controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
+      if(live)setStream(0);
+    };
+    async function connect(){
+      cleanup();
+      setVideoStatus('Connecting');
+      const node=video.current;
+      if(!node)return;
+      if(!window.MediaSource){setVideoStatus('This browser does not support H.264 video playback');return;}
+      controller=new AbortController();
+      try{
+        const response=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json','X-Reeler-Request':'1'},body:'{}',signal:controller.signal});
+        if(!response.ok){const error=await response.json();throw Error(error.error||'Video unavailable');}
+        const token=Number(response.headers.get('X-Reeler-Stream'));
+        if(!token||!response.body)throw Error('Invalid video stream');
+        if(!live)return;
+        muxer=new JMuxer({node,mode:'video',flushingTime:0,maxDelay:150,fps:60,readFpsFromTrack:true,clearBuffer:true,
+          onError:()=>{if(live)controller.abort();}});
+        setStream(token);
+        setVideoStatus('Waiting for video');
+        const reader=response.body.getReader();
+        try{
+          while(live){
+            const {done,value}=await reader.read();
+            if(done)break;
+            if(value?.length)muxer.feed({video:value});
+          }
+        }finally{reader.releaseLock();}
+        if(live)throw Error('Video disconnected');
+      }catch(e){
+        if(live)setVideoStatus(e.name==='AbortError'?'Reconnecting video':e.message);
+      }finally{
+        cleanup();
+        if(live)retry=setTimeout(connect,1000);
+      }
     }
-    refresh();
-    const timer=setInterval(refresh,900);
-    return ()=>{live=false;clearInterval(timer);pointer.current=null;};
+    connect();
+    return()=>{live=false;clearTimeout(retry);cleanup();setStream(0);};
   },[enabled,started]);
   async function operation(body,after){
     if(!enabled||manual.current)return;
     manual.current=true;setWorking(true);setMessage('');
-    try {
-      // Let an in-flight capture finish before sending a pointer action.
-      if(inFlight.current) await inFlight.current.catch(()=>{});
-      const result=await call(body);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+    try{
+      const result=await api('desktop',body,controller.signal);
       if(!alive.current)return;
-      if(result.message)setMessage(result.message);
-      if(body.operation!=='readyTarget')setFrame(null);
-      after?.(result);
+      after?.(result);setMessage(result.message||'Done');
       setStarted(true);
-    }catch(e){if(alive.current)setMessage(e.message);}
-    finally{manual.current=false;if(alive.current)setWorking(false);}
+    }catch(e){if(alive.current)setMessage(e.name==='AbortError'?'Phone operation timed out':e.message);}
+    finally{clearTimeout(timer);manual.current=false;if(alive.current)setWorking(false);}
   }
   function point(e){
-    const rect=image.current.getBoundingClientRect();
+    const rect=video.current.getBoundingClientRect();
     return {x:Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width)),
       y:Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height))};
   }
   function down(e){
-    if(!enabled||working||!frame||limitReached||e.button!==0)return;
+    if(!enabled||manual.current||!stream||!video.current?.videoWidth||limitReached||e.button!==0)return;
     e.preventDefault();
-    pointer.current={...point(e),time:performance.now(),id:e.pointerId,frame:frame.frame};
+    pointer.current={...point(e),time:performance.now(),id:e.pointerId,stream,teaching};
     e.currentTarget.setPointerCapture(e.pointerId);
   }
   function up(e){
     const p=pointer.current;if(!p||p.id!==e.pointerId)return;
-    const end=point(e);pointer.current=null;
-    const swipe=Math.hypot(end.x-p.x,end.y-p.y)>0.025;
-    const body={operation:teaching==='ready'?'readyTarget':teaching?'teach':'gesture',packageId,
-      frame:p.frame,x:p.x,y:p.y,toX:swipe?end.x:p.x,toY:swipe?end.y:p.y,
-      swipe,duration:Math.max(80,Math.min(1200,Math.round(performance.now()-p.time)))};
+    pointer.current=null;
+    if(p.stream!==stream||p.teaching!==teaching)return;
+    const end=point(e),swipe=Math.hypot(end.x-p.x,end.y-p.y)>0.025;
     if(teaching==='ready'&&swipe){setMessage('Tap a control to identify the ready screen.');return;}
-    operation(body,result=>{if(result.step)onTeach?.(result.step);if(result.target)onReady?.(result.target);});
+    operation({operation:teaching==='ready'?'readyTarget':teaching?'teach':'gesture',packageId,stream,
+      x:p.x,y:p.y,toX:swipe?end.x:p.x,toY:swipe?end.y:p.y,swipe,semantic,
+      duration:Math.max(80,Math.min(1200,Math.round(performance.now()-p.time)))},
+      result=>{if(result.step)onTeach?.(result.step);if(result.target)onReady?.(result.target);});
   }
-  return <Card title="Phone screen" meta={!enabled?'Maintenance required':working?'Working':started?'Live preview':'Stopped'}>
-    <Muted>{teaching==='ready'?'Tap a visible control unique to the ready screen. This does not activate it.':
-      teaching?'Demonstrate the action by tapping or dragging on the phone image. Each successful demonstration is recorded.':
-      'Tap or drag to operate the phone. This is human maintenance, not a rover button action.'}</Muted>
+  const recording=teaching&&teaching!=='ready';
+  return <Card title="Phone screen" meta={!enabled?'Maintenance required':!started?'Stopped':videoStatus}>
     <div className="flex flex-wrap gap-2">
       {packageId&&<Button disabled={!enabled||working} onClick={()=>operation({operation:'openApp',packageId})}>Open selected app</Button>}
       <Button disabled={!enabled||working} onClick={()=>operation({operation:'wake'})}>Wake screen</Button>
-      <Button disabled={!enabled||working} onClick={()=>{setStarted(v=>!v);setFrame(null);}}>{started?'Stop preview':'Start preview'}</Button>
+      <Button disabled={!enabled||working} onClick={()=>{setStarted(v=>!v);}}>{started?'Stop preview':'Start preview'}</Button>
       {!teaching&&[[4,'Back'],[3,'Home'],[187,'Recent apps']].map(([key,label])=><Button key={key} disabled={!enabled||working} onClick={()=>operation({operation:'desktopKey',key})}>{label}</Button>)}
     </div>
+    {teaching==='ready'?<Muted>Tap a distinctive control on the video to identify the ready screen.</Muted>:recording?
+      <div className="space-y-2">
+        <p className="font-semibold">Teaching {controls.find(([k])=>k===teaching)?.[1]||'action'}. Tap or drag on the live video.</p>
+        <Check label="Match a visible control instead of its position when possible" checked={semantic} onChange={setSemantic}/>
+        <Button disabled={!enabled||working||limitReached} onClick={()=>operation({operation:'teachPhysical',packageId,semantic},r=>onTeach?.(r.step))}>Record on the physical phone</Button>
+        {working&&<Muted>Complete the demonstration on the phone if prompted. Recording ends automatically.</Muted>}
+      </div>:<Muted>Click or drag to control the actual phone.</Muted>}
     {!teaching&&<div className="flex items-end gap-2">
       <Field label="Replace focused text"><Input value={text} onChange={setText} maxLength={512} autoComplete="off"/></Field>
       <Button disabled={!enabled||working||!text} onClick={()=>operation({operation:'text',text},()=>setText(''))}>Enter text</Button>
     </div>}
-    {teaching&&teaching!=='ready'&&<div className="flex items-end gap-2">
+    {recording&&<div className="flex items-end gap-2">
       <Field label="Teach navigation key"><select className="field-input px-2 py-2" value={key} onChange={e=>setKey(Number(e.target.value))}>
         {[[4,'Back'],[19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[23,'Select'],[62,'Space'],[66,'Enter'],[85,'Play/pause'],[87,'Next track'],[88,'Previous track']].map(([code,label])=><option key={code} value={code}>{label}</option>)}
       </select></Field>
@@ -259,19 +288,20 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,limitReac
     </div>}
     {message&&<p role="status" className="text-sm">{message}</p>}
     {limitReached&&<Muted>Five steps recorded. Remove a step or choose another action.</Muted>}
-    {started&&frame&&enabled&&<div className="flex justify-center">
-      <img ref={image} src={'data:image/jpeg;base64,'+frame.image} alt="Live phone screen" draggable={false}
+    {enabled&&started&&<div className="flex justify-center">
+      <video ref={video} aria-label="Live phone screen" autoPlay muted playsInline
         className="max-w-full max-h-[72vh] w-auto h-auto touch-none select-none cursor-crosshair"
+        onPlaying={()=>setVideoStatus('Live video')} onWaiting={()=>setVideoStatus('Buffering video')}
         onPointerDown={down} onPointerUp={up} onPointerCancel={()=>{pointer.current=null;}}/>
     </div>}
-    {started&&!frame&&<Muted>Waiting for the phone screen…</Muted>}
-    <Muted>Use this page from another device on your LAN. The phone's own configuration view cannot remain foreground while teaching another app.</Muted>
+    <Muted>Use another device on your LAN when teaching a running app. Live video is only available in maintenance.</Muted>
   </Card>;
 }
 function Activities({s, operate, busy, online}) {
   const station=s?.station;
   const [editing,setEditing]=useState(null),[profile,setProfile]=useState(null),[deleting,setDeleting]=useState(null);
   const [appSearch,setAppSearch]=useState(''),[teaching,setTeaching]=useState('');
+  const [testing,setTesting]=useState(''),[testMessage,setTestMessage]=useState('');
   if(!station) return <Card title="Activities">Waiting for appliance service…</Card>;
   const apps=station.apps||[],profiles=station.available||[];
   const locked=busy||!online,canEdit=!locked&&station.maintenance&&!station.setupBusy;
@@ -289,6 +319,14 @@ function Activities({s, operate, busy, online}) {
       return teaching==='startup'?{...p,startup:[...list,step]}:{...p,buttons:{...p.buttons,[teaching]:[...list,step]}};
     });
   };
+  async function testAction(key){
+    setTesting(key);setTestMessage('');
+    try{
+      const result=await api('desktop',{operation:'testAction',packageId:profile.packageId,steps:steps(key)});
+      setTestMessage(result.message);
+    }catch(e){setTestMessage(e.message);}
+    finally{setTesting('');}
+  }
   const recorded=profile&&Object.values(profile.buttons).some(list=>list.some(step=>step.kind!=='WAIT'));
   async function save(e){
     e.preventDefault();
@@ -331,14 +369,16 @@ function Activities({s, operate, busy, online}) {
         <Card title="Teach the activity">
           <Muted>Open the app and navigate normally. Select what you want to teach, then demonstrate it on the live phone screen below.</Muted>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={()=>setTeaching('')}>Navigate normally</Button>
-            <Button onClick={()=>setTeaching('startup')}>Teach startup</Button>
-            <Button onClick={()=>setTeaching('ready')}>Teach ready screen</Button>
-            {controls.slice(1).map(([key,label])=><Button key={key} onClick={()=>setTeaching(key)}>Teach {label.toLowerCase()}</Button>)}
+            <Button aria-pressed={!teaching} onClick={()=>setTeaching('')}>Navigate normally</Button>
+            <Button aria-pressed={teaching==='startup'} onClick={()=>setTeaching('startup')}>Teach startup</Button>
+            <Button aria-pressed={teaching==='ready'} onClick={()=>setTeaching('ready')}>Teach ready screen</Button>
+            {controls.slice(1).map(([key,label])=><Button key={key} aria-pressed={teaching===key} onClick={()=>setTeaching(key)}>Teach {label.toLowerCase()}</Button>)}
           </div>
           <p className="font-semibold">{teaching==='ready'?'Learning ready screen':controls.find(([key])=>key===teaching)?.[1]||'Human navigation'}</p>
           {teaching==='startup'&&<Muted>Demonstrate only the navigation needed to reach the activity, not its recreational button actions.</Muted>}
-          {teaching&&teaching!=='ready'&&<Button disabled={steps(teaching).length>=5} onClick={()=>addStep(delayStep(1000))}>Add one-second wait</Button>}
+          {teaching&&teaching!=='ready'&&<><p role="status">{steps(teaching).length} of 5 actions recorded</p>
+            <div className="flex flex-wrap gap-2">{commonActions.map(([label,step])=><Button key={label}
+              disabled={steps(teaching).length>=5||!canEdit} onClick={()=>addStep(step)}>Add {label.toLowerCase()}</Button>)}</div></>}
         </Card>
         <PhoneScreen key={profile.packageId} enabled={online&&s.root&&station.maintenance} packageId={profile.packageId}
           teaching={teaching} limitReached={!!teaching&&teaching!=='ready'&&steps(teaching).length>=5}
@@ -349,6 +389,12 @@ function Activities({s, operate, busy, online}) {
         </Card>
         {controls.map(([key,label])=><Card title={label} key={key} meta={steps(key).length+' steps'}>
           {steps(key).length===0&&<Muted>{key==='startup'?'No extra navigation needed':'Not taught yet'}</Muted>}
+          <div className="flex flex-wrap gap-2">
+            <Button aria-pressed={teaching===key} onClick={()=>setTeaching(key)}>Add action to {label.toLowerCase()}</Button>
+            <Button disabled={!canEdit||!!testing||!steps(key).length||!s.root||!station.accessibility}
+              onClick={()=>testAction(key)}>{testing===key?'Testing…':'Test '+label.toLowerCase()}</Button>
+          </div>
+          {testMessage&&testing===''&&<Muted>{testMessage}</Muted>}
           {steps(key).map((step,index)=><div key={index} className="flex items-center justify-between gap-2">
             <span>{index+1}. {stepName(step)}</span>
             <div className="flex gap-1"><Button disabled={!index} onClick={()=>setSteps(key,steps(key).map((s,i)=>i===index-1?step:i===index?steps(key)[index-1]:s))}>Move up</Button>

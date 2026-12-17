@@ -1,18 +1,22 @@
 package land.otter.reeler
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
-import android.graphics.Path
+import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
 
 enum class Surface { OTHER, HOME, READY, BLOCKED, UNKNOWN, UNAVAILABLE }
@@ -123,12 +127,60 @@ class MediaAccess : AccessibilityService() {
         check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup first" }
         targetAt(page,g.x,g.y,false) ?: error("This part of the screen has no unique UI control. Choose another, or use app-only readiness.")
     }
-    fun teachGesture(profile:ActivityProfile,g:ScreenGesture):ActionStep = onMain {
+    /** Explicit one-shot teaching surface. No background touch monitoring,
+     * no grabbing the touchscreen, and no recording of text or passwords. */
+    fun capturePhysicalGesture(profile:ActivityProfile,allowed:()->Boolean):ScreenGesture {
+        val result=CompletableFuture<ScreenGesture>()
+        val wm=getSystemService(WindowManager::class.java)
+        val view=onMain {
+            check(allowed() && inspect(profile).surface in setOf(Surface.READY,Surface.HOME)) {
+                "Open the selected app on the phone first"
+            }
+            val surface=TextView(this).apply {
+                text="Teach one tap or swipe"
+                setTextColor(Color.WHITE); textSize=16f; gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                setBackgroundColor(0x18000000)
+                setPadding(0,64,0,0)
+            }
+            var x=0f; var y=0f; var start=0L
+            surface.setOnTouchListener { _,e->
+                when(e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { x=e.rawX;y=e.rawY;start=e.eventTime }
+                    MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL ->
+                        result.completeExceptionally(IllegalStateException("Use one finger to teach a tap or swipe"))
+                    MotionEvent.ACTION_UP -> {
+                        val swipe=kotlin.math.hypot(e.rawX-x,e.rawY-y)>20f
+                        result.complete(ScreenGesture(x.roundToInt(),y.roundToInt(),
+                            if(swipe)e.rawX.roundToInt() else x.roundToInt(),
+                            if(swipe)e.rawY.roundToInt() else y.roundToInt(),
+                            (e.eventTime-start).toInt().coerceIn(50,1200),swipe))
+                    }
+                }
+                true
+            }
+            wm.addView(surface,WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT))
+            surface
+        }
+        try {
+            val deadline=android.os.SystemClock.elapsedRealtime()+15000
+            while(allowed() && android.os.SystemClock.elapsedRealtime()<deadline) {
+                try { return result.get(200,TimeUnit.MILLISECONDS) }
+                catch(_:java.util.concurrent.TimeoutException) {}
+            }
+            error("No gesture recorded. Start teaching again and touch the phone.")
+        } finally {
+            onMain { runCatching { wm.removeViewImmediate(view) } }
+            Thread.sleep(150)
+        }
+    }
+    fun teachGesture(profile:ActivityProfile,g:ScreenGesture,semantic:Boolean=true):ActionStep = onMain {
         val page=inspect(profile)
         check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup before recording" }
         val b=page.bounds
         check(b.width()>50 && b.height()>50 && b.contains(g.x,g.y) && b.contains(g.toX,g.toY)) { "Demonstrate the gesture inside the selected app" }
-        if(!g.swipe) targetAt(page,g.x,g.y,true)?.let { return@onMain ActionStep(StepKind.CLICK,it) }
+        if(semantic && !g.swipe) targetAt(page,g.x,g.y,true)?.let { return@onMain ActionStep(StepKind.CLICK,it) }
         fun x(v:Int)=((v-b.left)*100f/b.width()).roundToInt().coerceIn(1,99)
         fun y(v:Int)=((v-b.top)*100f/b.height()).roundToInt().coerceIn(1,99)
         ActionStep(if(g.swipe) StepKind.SWIPE else StepKind.TAP,x=x(g.x),y=y(g.y),
@@ -143,32 +195,29 @@ class MediaAccess : AccessibilityService() {
         if(s.kind==StepKind.KEY) {
             return probe(profile).surface in setOf(Surface.READY,Surface.HOME) && allowed() && root.key(s.key).ok
         }
-        val done=CountDownLatch(1); val success=AtomicBoolean()
-        val started=onMain {
+        if(s.kind==StepKind.CLICK) return onMain {
             if(!allowed()) return@onMain false
             val page=inspect(profile)
             if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain false
-            if(s.kind==StepKind.CLICK) {
-                val nodes=page.nodes.filter { matches(it,s.target) }
-                // Ambiguous labels must be refined by the owner, not guessed.
-                return@onMain nodes.size==1 && allowed() && click(nodes.single(),profile)
-            }
-            val b=page.bounds
-            if(b.width()<50 || b.height()<50) return@onMain false
-            fun x(v:Int)=b.left+b.width()*v/100f
-            fun y(v:Int)=b.top+b.height()*v/100f
-            val path=Path().apply {
-                moveTo(x(s.x),y(s.y))
-                if(s.kind==StepKind.SWIPE) lineTo(x(s.toX),y(s.toY))
-            }
-            val duration=if(s.kind==StepKind.TAP) 60L else s.duration.toLong()
-            val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,duration)).build()
-            allowed() && dispatchGesture(gesture,object: GestureResultCallback() {
-                override fun onCompleted(description: GestureDescription?) { success.set(true); done.countDown() }
-                override fun onCancelled(description: GestureDescription?) { done.countDown() }
-            },main)
+            val nodes=page.nodes.filter { matches(it,s.target) }
+            nodes.size==1 && allowed() && click(nodes.single(),profile)
         }
-        return started && (s.kind==StepKind.CLICK || (done.await(s.duration+2000L,TimeUnit.MILLISECONDS) && success.get() && allowed()))
+        // Use exactly the same privileged touch path as remote maintenance.
+        val points=onMain {
+            if(!allowed()) return@onMain null
+            val page=inspect(profile)
+            if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain null
+            val b=page.bounds
+            if(b.width()<50 || b.height()<50) return@onMain null
+            fun x(v:Int)=(b.left+b.width()*v/100f).roundToInt()
+            fun y(v:Int)=(b.top+b.height()*v/100f).roundToInt()
+            intArrayOf(x(s.x),y(s.y),x(s.toX),y(s.toY))
+        } ?: return false
+        if(!allowed())return false
+        val r=if(s.kind==StepKind.SWIPE) root.swipe(points[0],points[1],points[2],points[3],s.duration)
+            else root.tap(points[0],points[1])
+        check(r.ok) { r.message }
+        return allowed()
     }
     fun runSequence(profile: ActivityProfile,steps: List<ActionStep>,root: RootAccess,allowed: ()->Boolean): MediaResult {
         var dispatched=false
