@@ -117,6 +117,7 @@ class PhotoBoothActivity:Activity() {
             val stream=ImageReader.newInstance(size.width,size.height,ImageFormat.YUV_420_888,3)
             reader=stream
             var last=0L
+            val renderer=FrameRenderer(size.width,size.height)
             stream.setOnImageAvailableListener({ source->
                 val frame=runCatching{source.acquireLatestImage()}.getOrNull()
                 if(frame!=null)frame.use {
@@ -126,7 +127,7 @@ class PhotoBoothActivity:Activity() {
                         val rotation=when(windowManager.defaultDisplay.rotation){android.view.Surface.ROTATION_90->90;android.view.Surface.ROTATION_180->180;android.view.Surface.ROTATION_270->270;else->0}
                         val degrees=if(front)(sensor+rotation)%360 else (sensor-rotation+360)%360
                         val frameEffect=effect
-                        val bitmap=render(it,frameEffect,degrees,front,s.profile.photo.branding)
+                        val bitmap=renderer.render(it,frameEffect,degrees,front,s.profile.photo.branding)
                         main.post {
                             displayPending.set(false)
                             if(generation!=gen||!resumed||session!==s||host?.isCurrent(s)!=true||effect!=frameEffect)return@post
@@ -168,14 +169,18 @@ class PhotoBoothActivity:Activity() {
             },main)
         }catch(e:Exception){fail("Could not open camera: "+e.message);stopCamera()}
     }
-    private fun render(frame:Image,e:PhotoEffect,rotation:Int,mirror:Boolean,branding:String):Bitmap {
-        val w=frame.width;val h=frame.height
+    /** Reuse large conversion buffers on the camera thread. Only the final
+     * immutable-to-callers bitmap is allocated per displayed frame. */
+    private class FrameRenderer(private val w:Int,private val h:Int) {
+        private val pixels=IntArray(w*h)
+        private val filtered=IntArray(w*h)
+        private val raw=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        fun render(frame:Image,e:PhotoEffect,rotation:Int,mirror:Boolean,branding:String):Bitmap {
         val planes=frame.planes
         val y=planes[0].buffer;val u=planes[1].buffer;val v=planes[2].buffer
         val yo=y.position();val uo=u.position();val vo=v.position()
         val ys=planes[0].rowStride;val us=planes[1].rowStride;val vs=planes[2].rowStride
         val yp=planes[0].pixelStride;val up=planes[1].pixelStride;val vp=planes[2].pixelStride
-        val pixels=IntArray(w*h)
         for(row in 0 until h)for(col in 0 until w){
             val l=((y.get(yo+row*ys+col*yp).toInt() and 255)-16).coerceAtLeast(0)
             val cb=(u.get(uo+row/2*us+col/2*up).toInt() and 255)-128
@@ -185,14 +190,15 @@ class PhotoBoothActivity:Activity() {
             val b=((298*l+516*cb+128) shr 8).coerceIn(0,255)
             pixels[row*w+col]=0xff000000.toInt() or (r shl 16) or (g shl 8) or b
         }
-        val raw=Bitmap.createBitmap(PhotoEffects.render(pixels,w,h,e),w,h,Bitmap.Config.ARGB_8888)
+        PhotoEffects.renderInto(pixels,filtered,w,h,e)
+        raw.setPixels(filtered,0,w,0,0,w,h)
         val transform=Matrix().apply { postRotate(rotation.toFloat());if(mirror)postScale(-1f,1f) }
-        val rotated=Bitmap.createBitmap(raw,0,0,w,h,transform,true)
-        if(rotated!==raw)raw.recycle()
-        if(e!=PhotoEffect.FRAME&&branding.isEmpty())return rotated
-        val output=rotated.copy(Bitmap.Config.ARGB_8888,true) ?: error("Could not render photo")
-        rotated.recycle()
-        val canvas=Canvas(output);val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        val bounds=RectF(0f,0f,w.toFloat(),h.toFloat())
+        transform.mapRect(bounds);transform.postTranslate(-bounds.left,-bounds.top)
+        val output=Bitmap.createBitmap(kotlin.math.round(bounds.width()).toInt().coerceAtLeast(1),
+            kotlin.math.round(bounds.height()).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+        val canvas=Canvas(output);val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(raw,transform,paint)
         val scale=minOf(output.width,output.height).toFloat()
         if(e==PhotoEffect.FRAME){
             paint.style=Paint.Style.STROKE;paint.strokeWidth=scale*0.07f;paint.color=0xffff64ae.toInt()
@@ -213,6 +219,7 @@ class PhotoBoothActivity:Activity() {
             canvas.drawText(branding,output.width/2f,output.height-scale*0.045f,paint)
         }
         return output
+        }
     }
     internal fun control(control:Control):MediaResult {
         val s=session ?: return MediaResult(Surface.OTHER,"Photo Booth is closed")

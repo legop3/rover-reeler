@@ -58,6 +58,27 @@ class ActivityStartupTest {
         assertFalse(f.startup.prepare(profile,true,true){false}.ready)
         assertTrue(f.calls.isEmpty())
     }
+    @Test fun temporarySystemWindowAfterWakeIsNotAnImmediateStartupFailure(){
+        val calls=mutableListOf<String>()
+        var clock=0L;var awake=false
+        val startup=ActivityStartup({awake},{awake=true;RootAccess.Result(true,"OK")},
+            {calls+="launch";RootAccess.Result(true,"OK")},
+            {MediaResult(if(clock<600)Surface.BLOCKED else Surface.READY,"Window")},
+            {_,_,_->calls+="navigate";MediaResult(Surface.READY,"OK",completed=true)},
+            {clock},{clock+=it})
+        assertTrue(startup.prepare(profile,true,false){true}.ready)
+        assertTrue(clock>=600)
+        assertTrue(calls.isEmpty())
+    }
+    @Test fun persistentSecurityWindowAfterWakeStillStopsWithoutAnyAction(){
+        var awake=false;var clock=0L;var attempted=false
+        val startup=ActivityStartup({awake},{awake=true;RootAccess.Result(true,"OK")},
+            {attempted=true;RootAccess.Result(true,"OK")},{MediaResult(Surface.BLOCKED,"Locked")},
+            {_,_,_->attempted=true;MediaResult(Surface.READY,"OK",completed=true)},
+            {clock},{clock+=it})
+        assertEquals(Surface.BLOCKED,startup.prepare(profile,true,false){true}.result.surface)
+        assertFalse(attempted)
+    }
     @Test fun startupWaitsForForegroundAndDoesNotExecuteOnOtherApp() {
         val f=Fake().apply { launchSurface=Surface.OTHER }
         val result=f.startup.prepare(profile,true,true){true}

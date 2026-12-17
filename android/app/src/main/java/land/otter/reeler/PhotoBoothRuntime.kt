@@ -35,11 +35,25 @@ internal class PhotoBoothRuntime(
     @Volatile private var closed=false
     init { current=this }
     fun permissionGranted()=context.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED
-    fun cameraId(facing:String):String?=runCatching {
-        val manager=context.getSystemService(CameraManager::class.java)
-        val lens=if(facing=="front")CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-        manager.cameraIdList.firstOrNull { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)==lens }
-    }.getOrNull()
+    private var cameraInventory:Map<String,String> = emptyMap()
+    private var nextCameraScan=0L
+    @Synchronized fun cameraId(facing:String):String? {
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(now>=nextCameraScan){
+            cameraInventory=runCatching {
+                val manager=context.getSystemService(CameraManager::class.java)
+                manager.cameraIdList.mapNotNull { id->
+                    when(manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)){
+                        CameraCharacteristics.LENS_FACING_FRONT->"front" to id
+                        CameraCharacteristics.LENS_FACING_BACK->"back" to id
+                        else->null
+                    }
+                }.distinctBy { it.first }.toMap()
+            }.getOrDefault(emptyMap())
+            nextCameraScan=now+10000
+        }
+        return cameraInventory[facing]
+    }
     fun hasCamera(facing:String)=cameraId(facing)!=null
     fun json()=JSONObject().put("front",hasCamera("front")).put("back",hasCamera("back"))
         .put("permission",permissionGranted()).put("error",error ?: JSONObject.NULL)

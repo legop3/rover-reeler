@@ -88,15 +88,18 @@ internal class Station(
     private var chatRequested: String? = null
     private var setupStatus = ""
     private var setupProfile = ""
-    private var video:RootAccess.VideoStream?=null
+    @Volatile private var video:RootAccess.VideoStream?=null
     @Suppress("DEPRECATION")
     private fun screenSize()=Point().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(it) }
-    fun openVideo(fallback:Boolean=false):RootAccess.VideoStream {
-        check(rootOk()) { "Grant root to use the phone screen" }
+    @Synchronized fun openVideo(fallback:Boolean=false):RootAccess.VideoStream {
+        check(!closed&&rootOk()) { "Grant root to use the phone screen" }
         check(power.isInteractive) { "Display asleep. Use Wake screen." }
         video?.close()
         val size=screenSize()
-        return root.startVideo(size.x,size.y,fallback).also { video=it }
+        return root.startVideo(size.x,size.y,fallback).also {
+            if(closed||!rootOk()||!power.isInteractive){it.close();error("Phone screen became unavailable")}
+            video=it
+        }
     }
     private fun setupBusy()=workerBusy
     private fun refreshApps() {

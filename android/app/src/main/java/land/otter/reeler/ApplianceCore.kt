@@ -26,8 +26,8 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     private val tracker = HealthTracker()
     private val events = ArrayDeque<JSONObject>()
     @Volatile private var config = Config()
-    private var configError: String? = null
-    private var rootOk = false
+    @Volatile private var configError: String? = null
+    @Volatile private var rootOk = false
     private var rootStatus = "Checking root"
     private var rootBusy = false
     private var battery = BatteryReading(null, false, false, null)
@@ -116,10 +116,12 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }.get(8, TimeUnit.SECONDS)
     }
 
-    fun openVideo(fallback:Boolean=false):RootAccess.VideoStream = executor.submit<RootAccess.VideoStream> {
-        check(configError==null) { "Configuration needs recovery" }
-        station.openVideo(fallback)
-    }.get(5,TimeUnit.SECONDS)
+    // Starting an encoder can take seconds on older phones. It is a
+    // bounded HTTP operation, not a task on the serialized appliance core.
+    fun openVideo(fallback:Boolean=false):RootAccess.VideoStream {
+        check(!closed&&configError==null) { "Configuration needs recovery" }
+        return station.openVideo(fallback)
+    }
     fun desktop(raw:String,localEditor:Boolean=false):String {
         val j=JSONObject(raw).put("localEditor",localEditor)
         val result=CompletableFuture<JSONObject>()

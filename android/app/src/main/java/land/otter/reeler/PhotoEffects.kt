@@ -10,10 +10,10 @@ internal object PhotoEffects {
     private fun green(c:Int)=(c ushr 8) and 255
     private fun blue(c:Int)=c and 255
     private fun luma(c:Int)=(77*red(c)+150*green(c)+29*blue(c)) shr 8
-    fun render(input:IntArray,width:Int,height:Int,effect:PhotoEffect):IntArray {
-        require(width>0&&height>0&&input.size==width*height)
-        if(effect in setOf(PhotoEffect.NORMAL,PhotoEffect.FRAME))return input.copyOf()
-        val output=IntArray(input.size)
+    fun render(input:IntArray,width:Int,height:Int,effect:PhotoEffect):IntArray = IntArray(input.size).also { renderInto(input,it,width,height,effect) }
+    fun renderInto(input:IntArray,output:IntArray,width:Int,height:Int,effect:PhotoEffect) {
+        require(width>0&&height>0&&input.size==width*height&&output.size==input.size&&input!==output)
+        if(effect==PhotoEffect.NORMAL||effect==PhotoEffect.FRAME){input.copyInto(output);return}
         val cx=(width-1)*0.5;val cy=(height-1)*0.5
         val block=(min(width,height)/36).coerceAtLeast(4)
         for(y in 0 until height)for(x in 0 until width){
@@ -40,6 +40,5 @@ internal object PhotoEffects {
                 else -> c
             }
         }
-        return output
     }
 }

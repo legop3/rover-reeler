@@ -18,12 +18,12 @@ internal class ActivityStartup(
     fun prepare(profile:ActivityProfile,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation {
         fun cancelled()=Preparation(MediaResult(Surface.UNKNOWN,"Startup cancelled"))
         fun problem(surface:Surface,message:String,retryable:Boolean=false)=Preparation(MediaResult(surface,message),retryable)
-        fun awaitState(timeout:Long,predicate:(Surface)->Boolean):MediaResult {
+        fun awaitState(timeout:Long,stopOnBlocked:Boolean=true,predicate:(Surface)->Boolean):MediaResult {
             val deadline=now()+timeout
             var state=MediaResult(Surface.UNKNOWN,"Waiting for app screen")
             while(allowed()){
                 state=probe(profile)
-                if(predicate(state.surface)||state.surface==Surface.BLOCKED||now()>=deadline)return state
+                if(predicate(state.surface)||(stopOnBlocked&&state.surface==Surface.BLOCKED)||now()>=deadline)return state
                 wait(150)
             }
             return state
@@ -41,7 +41,7 @@ internal class ActivityStartup(
         var state=probe(profile)
         // Wake can precede the first accessibility window update. Give an
         // unavailable window a bounded chance to appear before launching.
-        if(waking&&state.surface==Surface.UNKNOWN)state=awaitState(1500){it!=Surface.UNKNOWN}
+        if(waking&&state.surface in setOf(Surface.UNKNOWN,Surface.BLOCKED))state=awaitState(2000,stopOnBlocked=false){it in setOf(Surface.READY,Surface.HOME,Surface.OTHER)}
         if(!allowed())return cancelled()
         if(state.surface==Surface.BLOCKED)return problem(Surface.BLOCKED,"App needs human attention")
         val mustLaunch=explicitTest||state.surface !in setOf(Surface.READY,Surface.HOME)
