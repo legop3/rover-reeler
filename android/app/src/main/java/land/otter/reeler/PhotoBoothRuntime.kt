@@ -76,11 +76,7 @@ internal class PhotoBoothRuntime(
     override fun launch(profile:ActivityProfile,preview:Boolean,allowed:()->Boolean):RootAccess.Result {
         if(closed||!allowed())return RootAccess.Result(false,"Photo Booth is closed or cancelled")
         if(!hasCamera(profile.photo.camera))return RootAccess.Result(false,"Selected camera is unavailable")
-        if(!permissionGranted()){
-            if(!preview)return RootAccess.Result(false,"Open Photo Booth for setup to grant camera access")
-            val granted=root.allowCamera()
-            if(!granted.ok||!permissionGranted())return RootAccess.Result(false,"Camera permission denied: "+granted.message)
-        }
+        if(!permissionGranted())return RootAccess.Result(false,"Waiting for automatic camera setup. Check Overview.")
         if(!allowed())return RootAccess.Result(false,"Cancelled")
         val next=Session(profile,preview,server())
         session=next;frameReady=false;error=null

@@ -11,6 +11,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
   const initial = { server: 'https://mrr.example', nickname: 'Reeler', command: 'reeler', alerts: true,
     lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true, idleSeconds: 120, feedback: true };
   const state = { config: { ...initial }, root: true, rootStatus: 'Root granted', overlayAvailable: true,
+    provisioning:{busy:false,ready:true,checks:[{label:'Accessibility',ready:true},{label:'Camera',ready:true},{label:'Bluetooth scanning',ready:true}]},
     mrr: 'Connected as spectator', mrrReady: true, serverMode: 'open', activity: 'Setup', battery: 78,
     plugged: true, charging: true, temperature: 31.5, uptime: 123, screenOn: true,
     addresses: ['192.168.0.20'], devices: [{ name: 'Test keyboard', descriptor: 'abc', external: true }],
@@ -18,7 +19,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     photos:{items:[],bytes:0,total:0,offset:0,pageSize:24,revision:0,temporaryBytes:0},
     build:{versionName:'0.5.0-dev.31',versionCode:1031,revision:'test-revision'},
     station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
-      accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:false},
+      accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:true},
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false,transport:'HID'}, {id:'ble-010203040506',name:'Reeler Controller 040506',captured:false,transport:'BLE',diagnostics:{firmware:'1.0.0-dev.1',rssi:-42,uptimeMinutes:5,receivedPresses:3}}], nativeBle:{scan:'Listening',advertising:'Broadcasting',permissions:true,received:3,duplicates:8,stale:0,acknowledged:3}, learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
       apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
@@ -119,7 +120,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
           assert.equal(data.profile.id,'photo');assert.equal(data.profile.enabled,true);
           assert.equal(data.profile.packageId,'');assert.deepEqual(data.profile.buttons,{});
           assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.countdownSound,false);assert.equal(data.profile.photo.sharing,true);assert.equal(data.profile.photo.provider,'catbox');assert.equal(data.profile.photo.apiKey,'');
-          booths++;state.station.available.push({...data.profile,installed:true,available:false,unavailableReason:'Open Photo Booth for setup to grant camera access'});
+          booths++;state.station.available.push({...data.profile,installed:true,available:true,unavailableReason:''});
         } else if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
           assert.equal(data.profile.buttons.NEXT[0].kind,'CLICK');
@@ -162,9 +163,13 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     assert.ok(await page.locator('section.panel-section').count() >= 3, 'Upstream CardFrame rendered');
     const background = await page.locator('section.panel-section').first().evaluate(node => getComputedStyle(node).backgroundColor);
     assert.notEqual(background, 'rgba(0, 0, 0, 0)', 'Upstream card style loaded');
+    await page.getByText('Android setup complete',{exact:true}).waitFor();
+    state.provisioning={busy:false,ready:false,checks:[{label:'Bluetooth scanning',ready:false,detail:'Grant failed'}]};
+    await page.getByText('Grant failed',{exact:true}).waitFor();
     await page.getByRole('button', { name: 'Check root again' }).click();
     await page.getByText('Root check requested.', { exact: true }).waitFor();
     assert.equal(checks, 1);
+    state.provisioning={busy:false,ready:true,checks:[{label:'Bluetooth scanning',ready:true}]};
     await page.getByRole('button', { name: 'Controller', exact: true }).click();
     await page.getByLabel('Connected external controller',{exact:true}).selectOption('ble-010203040506');
     await page.getByText('Firmware: 1.0.0-dev.1 · Signal: -42 dBm',{exact:true}).waitFor();
@@ -249,8 +254,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('Hosted only. No local image was saved.',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Newer photos',exact:true}).click();
     assert.equal(booths,1);
-    await page.getByRole('button',{name:'Enable camera & preview',exact:true}).click();
-    await page.getByRole('button',{name:'Preview Photo Booth',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Preview Photo Booth',exact:true}).click();
+    await page.getByText('Launch requested; check the phone screen',{exact:true}).waitFor();
     state.station.maintenance=false;state.station.status='Ready';state.station.ready=true;
     await page.getByRole('button',{name:'Phone screen',exact:true}).click();
     await page.locator('video[aria-label="Live phone screen"][aria-disabled="false"]').waitFor({timeout:12000});

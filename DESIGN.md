@@ -170,7 +170,7 @@ These are dependency-oriented work areas, not independent throwaway prototypes o
 
 The initial release is not complete until the following can be demonstrated:
 
-- Install and configure from one APK using the same web interface locally and remotely; grant root and learn three physical controls without editing files.
+- Install and configure from one APK using the same web interface locally and remotely; grant root and learn three physical controls without editing files. Automatically provision only Reeler's declared permissions and required device services through the persistent root broker, preserve other accessibility services, verify actual app-side state, and retry missing state at bounded intervals. Root approval is the intended only manual permission step.
 - Cold boot into the chosen activity without human intervention on the target phone with no screen lock; recover from process/service restarts and preserve settings across upgrades.
 - Use the native controller and representative HID/USB devices; verify one action per press, held buttons, power interruptions without reconnecting, screen-off reception, LED state, duplicate suppression, multiple identities, stale packet rejection, and unaffected human input. Measure cold boot to first usable press and awake reception latency, and run continuous 24-hour hardware acceptance.
 - Sleep during continuous playback after physical inactivity and wake/act on the next press.

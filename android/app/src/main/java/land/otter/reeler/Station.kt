@@ -124,14 +124,14 @@ internal class Station(
     private fun availabilityReason(m:ActivityProfile):String?=when {
         !m.enabled -> "Disabled by the operator"
         !installed(m) -> if(m.kind==ActivityKind.PHOTO_BOOTH)"Selected camera unavailable" else "App not installed"
-        m.kind==ActivityKind.PHOTO_BOOTH && !booth.permissionGranted() -> "Open Photo Booth for setup to grant camera access"
+        m.kind==ActivityKind.PHOTO_BOOTH && !booth.permissionGranted() -> "Waiting for automatic camera permission setup"
         !hasActions(m) -> "No button actions configured"
         else -> null
     }
     private fun activities()=config().profiles.map { ChatActivity(it,available(it),availabilityReason(it).orEmpty()) }
     private fun blocker():String?=when {
         !rootOk() -> "Root unavailable; operator must check root"
-        mode().kind==ActivityKind.EXTERNAL && MediaAccess.connected==null -> "Accessibility service disconnected; operator must enable Rover Reeler"
+        mode().kind==ActivityKind.EXTERNAL && MediaAccess.connected==null -> "Accessibility service disconnected; waiting for automatic setup"
         config().bindings.size!=Control.entries.size -> "Controller setup incomplete"
         else -> availabilityReason(mode())
     }
@@ -402,7 +402,7 @@ internal class Station(
         check(!setupBusy()) { "Finish the current phone operation before resuming" }
         check(rootOk()) { "Root is required" }
         check(config().bindings.size == Control.entries.size) { "Learn all three physical controls first" }
-        check(mode().kind!=ActivityKind.EXTERNAL || MediaAccess.connected != null) { "Media accessibility service is not connected. Enable it in Android settings." }
+        check(mode().kind!=ActivityKind.EXTERNAL || MediaAccess.connected != null) { "Media accessibility service is not connected. Check automatic setup in Overview." }
         refreshApps()
         check(available(mode())) { availabilityReason(mode()) ?: "Select an enabled activity first" }
         if (!config().armed) persist(config().copy(armed = true))

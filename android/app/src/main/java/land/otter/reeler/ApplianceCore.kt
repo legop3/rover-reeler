@@ -30,6 +30,10 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     @Volatile private var rootOk = false
     private var rootStatus = "Checking root"
     private var rootBusy = false
+    private val provisioning=ApplianceProvisioning(context,root)
+    private var provisionBusy=false
+    private var provisionErrors=emptyMap<ProvisionStep,String>()
+    private var nextProvision=0L
     private var battery = BatteryReading(null, false, false, null)
     private var devices = JSONArray()
     private val mrr = MrrClient(executor, ::publish, ::log, ::reportProblems, ::answer)
@@ -71,6 +75,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             store.save(next)
             config = next
             station.configurationChanged()
+            if(next.overlay)repairPermissions(force=true)
             log("Configuration saved")
             tracker.update(battery, config)
             mrr.configure(config, rootOk)
@@ -140,21 +145,19 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
 
     fun retryRoot() { executor.execute { checkRoot() } }
     private fun checkRoot() {
-        if (closed || rootBusy) return
+        if (closed || rootBusy || provisionBusy) return
         rootBusy = true
         rootStatus = "Checking root"
         publish()
         rootWorker.execute {
             val result = root.check()
-            val overlayResult = if (result.ok && !Settings.canDrawOverlays(context)) root.allowOverlay() else null
-            val mediaResult = if (result.ok && MediaAccess.connected == null) root.allowMediaAccess() else null
             if (!closed) executor.execute {
                 rootBusy = false
                 rootOk = result.ok
                 rootStatus = result.message
                 log(if (rootOk) "Root access granted" else "Root access unavailable")
-                if (overlayResult != null && !Settings.canDrawOverlays(context)) log("Overlay access unavailable: ${overlayResult.message}")
-                if (mediaResult != null && !mediaResult.ok) log("Media access unavailable: ${mediaResult.message}")
+                nextProvision=0
+                if(rootOk)repairPermissions(force=true)
                 mrr.configure(config, rootOk)
                 updateOverlay()
                 publish()
@@ -162,9 +165,36 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }
     }
 
+    /** Repair on startup/update and recover missing state with a bounded
+     * interval. Never open a new su session during health polling. */
+    private fun repairPermissions(force:Boolean=false) {
+        if(closed||!rootOk||!root.alive||rootBusy||provisionBusy)return
+        val now=SystemClock.elapsedRealtime()
+        if(!force&&now<nextProvision)return
+        val overlay=config.overlay
+        val missing=provisioning.missing(overlay)
+        if(missing.isEmpty()){provisionErrors=emptyMap();nextProvision=now+30000;return}
+        provisionBusy=true
+        publish()
+        rootWorker.execute {
+            val results=runCatching { provisioning.repair(overlay) }
+            enqueue {
+                provisionBusy=false
+                val errors=results.getOrNull().orEmpty().filterValues { !it.ok }.mapValues { it.value.message }
+                for((step,detail) in errors)if(provisionErrors[step]!=detail)log("${step.label}: $detail")
+                results.exceptionOrNull()?.let { log("Android setup failed: "+it.message) }
+                provisionErrors=errors
+                // Accessibility and Bluetooth may finish asynchronously.
+                nextProvision=SystemClock.elapsedRealtime()+30000
+                updateOverlay();publish()
+            }
+        }
+    }
+
     private fun updateOverlay() = overlayChanged(rootOk && config.overlay && Settings.canDrawOverlays(context), station.maintenance)
     private fun poll() {
         if(rootOk && !root.alive) { rootOk=false; rootStatus="Root session disconnected; check root to reconnect"; log(rootStatus); mrr.configure(config,false); updateOverlay() }
+        repairPermissions()
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (intent != null) {
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -217,6 +247,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             put("configError", configError ?: JSONObject.NULL)
             put("root", rootOk); put("rootStatus", rootStatus)
             put("overlayAvailable", Settings.canDrawOverlays(context))
+            put("provisioning",provisioning.json(config.overlay,rootBusy||provisionBusy,provisionErrors))
             put("mrr", mrr.state); put("mrrReady", mrr.ready); put("serverMode", mrr.mode ?: JSONObject.NULL)
             put("activity", station.title()); put("station", station.json()); put("battery", battery.percent ?: JSONObject.NULL)
             put("charging", battery.charging); put("plugged", battery.plugged); put("temperature", battery.temperature ?: JSONObject.NULL)

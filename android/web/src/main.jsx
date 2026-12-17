@@ -58,7 +58,7 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
       <p className="font-semibold">{s.station.title}</p>
       <p>{s.station.status}</p>
       <Muted>{s.station.bindings.filter(b => b.binding).length}/3 controls learned · {s.station.bindings.filter(b => b.connected).length}/3 connected</Muted>
-      <Muted>{s.station.accessibility ? 'Media accessibility connected' : 'Waiting for media accessibility. Check root.'}</Muted>
+      <Muted>{s.station.accessibility ? 'Media accessibility connected' : 'Waiting for automatic accessibility setup. See Root access.'}</Muted>
       <div className="flex flex-wrap gap-2">
         {s.station.maintenance
           ? <Button disabled={busy || !online || !s.root || !(s.station.canResume ?? (s.station.accessibility && !s.station.bindings.some(b => !b.binding) && s.station.available.some(m => m.id === s.station.activity && m.available)))} onClick={() => operate('resume')}>Resume appliance</Button>
@@ -70,9 +70,15 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
       <Muted>Maintenance releases controller grabs and stops automatic foreground and display management.</Muted>
       <Muted>{s.station.stats}</Muted>
     </Card>}
-    <Card title="Root access" actions={<Button onClick={rootCheck} disabled={checking}>{checking ? 'Checking…' : 'Check root again'}</Button>}>
+    <Card title="Root access" actions={<Button onClick={rootCheck} disabled={checking||s.provisioning?.busy}>{checking||s.provisioning?.busy ? 'Checking…' : 'Check root again'}</Button>}>
       <p className={s.root ? 'text-green-300 text-sm' : 'text-amber-300 text-sm'}>{s.rootStatus}</p>
-      <Muted>Approve the root request on the phone. Root is required for operation.</Muted>
+      <Muted>Approve the root manager request once. Reeler sets up its Android permissions and services automatically.</Muted>
+      {s.provisioning&&<div className="space-y-2">
+        <p className="text-sm font-semibold">{s.provisioning.ready?'Android setup complete':s.provisioning.busy?'Configuring Android automatically…':s.root?'Waiting for automatic Android setup':'Waiting for root'}</p>
+        {s.provisioning.checks.map(check=><div key={check.label} className="flex flex-wrap justify-between gap-1 text-sm">
+          <span>{check.label}</span><span className={check.ready?'text-green-300':'text-amber-300'}>{check.ready?'Ready':check.detail||'Pending'}</span>
+        </div>)}
+      </div>}
       {s.configError && <p className="text-red-300">{s.configError}</p>}
     </Card>
   </>;
@@ -143,7 +149,7 @@ function Controller({ s, operate, busy, online }) {
       {station.controllerError && <p className="text-amber-300 text-sm">{station.controllerError}</p>}
       {native&&<>
         <Muted>Native BLE: {native.scan} · Phone status: {native.advertising}</Muted>
-        {!native.permissions&&<Muted>Open Reeler on the phone and grant its Nearby devices permission (Location on older Android). If denied, enable it in Android App info → Permissions.</Muted>}
+        {!native.permissions&&<Muted>Reeler grants Bluetooth permissions using its root session. Check automatic setup in Overview if it remains unavailable.</Muted>}
         {native.error&&<p className="text-amber-300 text-sm">{native.error}</p>}
       </>}
       <p role="status" className="text-sm">{station.learnStatus}</p>
@@ -403,7 +409,7 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
         <option value="front">Front camera{capabilities?.front===false?' (unavailable)':''}</option>
         <option value="back">Rear camera{capabilities?.back===false?' (unavailable)':''}</option>
       </select></Field>
-      {!capabilities?.permission&&<Muted>After saving, choose Enable camera &amp; preview to grant camera access and see the booth.</Muted>}
+      {!capabilities?.permission&&<Muted>Waiting for automatic camera setup. Check Overview if it remains unavailable.</Muted>}
       <div className="grid grid-cols-2 gap-3">
         <Field label="Countdown (seconds)"><Input type="number" min={0} max={10} value={value.countdown} onChange={v=>edit('countdown',Number(v))}/></Field>
         <Field label="JPEG quality (%)"><Input type="number" min={50} max={100} value={value.quality} onChange={v=>edit('quality',Number(v))}/></Field>
@@ -536,7 +542,7 @@ function Activities({s, operate, busy, online}) {
   return <>
     <Card title="Activities" meta={station.maintenance?'Maintenance':'Active'}>
       <p>{station.title}: {station.status}</p>
-      {!station.accessibility&&<p role="status" className="text-sm">Enable Rover Reeler in Android Accessibility settings to select and activate UI elements. If Android denies access, allow restricted settings in Rover Reeler’s App info first.</p>}
+      {!station.accessibility&&<p role="status" className="text-sm">Reeler is setting up accessibility automatically. Check Root access in Overview if it remains disconnected.</p>}
       {!profiles.length&&<Muted>No activities yet. Add an app and teach its controls to get started.</Muted>}
       <div className="flex flex-wrap gap-2">
         {!station.maintenance&&<Button disabled={locked} onClick={()=>operate('maintenance')}>Enter maintenance</Button>}
@@ -620,7 +626,7 @@ function Activities({s, operate, busy, online}) {
       <div className="flex flex-wrap gap-2">
         <Button disabled={locked||!m.available||station.activity===m.id} onClick={()=>operate('select',{activity:m.id})}>{station.activity===m.id?'Selected':'Select activity'}</Button>
         <Button disabled={!canEdit||profile!==null} onClick={()=>start(m)}>Edit activity</Button>
-        <Button disabled={!canEdit||!s.root||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>{m.kind==="PHOTO_BOOTH"?(station.photoBooth?.permission?"Preview Photo Booth":"Enable camera & preview"):"Open app for setup"}</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed||(m.kind==="PHOTO_BOOTH"&&!station.photoBooth?.permission)} onClick={()=>operate('openApp',{activity:m.id})}>{m.kind==="PHOTO_BOOTH"?"Preview Photo Booth":"Open app for setup"}</Button>
         <Button disabled={!canEdit||!s.root||!m.installed||(m.kind!=="PHOTO_BOOTH"&&!station.accessibility)} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
         <Button disabled={!canEdit||!s.root||!m.installed||(m.kind!=="PHOTO_BOOTH"&&!station.accessibility)} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
         <Button disabled={!canEdit||profile!==null} onClick={()=>setDeleting(m.id)}>Remove activity</Button>

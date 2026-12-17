@@ -185,8 +185,7 @@ class RootAccess(private val context: Context) : AutoCloseable {
         val reply = request("check", 30)
         if (reply.code == 0) Result(true,"Root granted") else { close(); Result(false,"Root denied") }
     } catch (e: Exception) { close(); Result(false,e.message ?: "Root unavailable") }
-    fun allowOverlay() = execute("overlay")
-    fun allowMediaAccess() = execute("accessibility")
+    internal fun provision(step:ProvisionStep)=execute(step.command)
     fun screen(on: Boolean) = execute(if (on) "screen on" else "screen off")
     fun dismissKeyguard()=execute("dismisskeyguard")
     fun launch(profile: ActivityProfile): Result {
@@ -199,7 +198,6 @@ class RootAccess(private val context: Context) : AutoCloseable {
     }
     fun returnToEditor()=execute("editor")
     fun launchBooth()=execute("booth")
-    fun allowCamera()=execute("cameraaccess")
     fun tap(x:Int,y:Int)=execute("tap $x $y")
     fun swipe(x:Int,y:Int,toX:Int,toY:Int,ms:Int)=execute("swipe $x $y $toX $toY $ms")
     fun desktopKey(code:Int)=execute("desktopkey $code")

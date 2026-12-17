@@ -370,7 +370,32 @@ static void command(char *line) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",a,NULL};
         result=run(req,args);
     } else if (!strcmp(op,"cameraaccess") && fields==2) {
-        char *args[]={"/system/bin/pm","grant","land.otter.reeler","android.permission.CAMERA",NULL}; result=run(req,args);
+        char *args[]={"/system/bin/pm","grant","--user","current","land.otter.reeler","android.permission.CAMERA",NULL}; result=run(req,args);
+    } else if (!strcmp(op,"permission") && fields==3) {
+        // No caller-controlled package, shell text or arbitrary permission.
+        const char *permissions[]={
+            "android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_ADVERTISE","android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION","android.permission.ACCESS_BACKGROUND_LOCATION",
+            "android.permission.POST_NOTIFICATIONS",NULL};
+        const char *names[]={"scan","connect","advertise","coarse","fine","background","notifications"};
+        for(int i=0;permissions[i];i++) if(!strcmp(a,names[i])){
+            char *args[]={"/system/bin/pm","grant","--user","current","land.otter.reeler",(char *)permissions[i],NULL};
+            result=run(req,args);break;
+        }
+    } else if (!strcmp(op,"bluetoothenable") && fields==2) {
+        char *args[]={"/system/bin/svc","bluetooth","enable",NULL};result=run(req,args);
+    } else if (!strcmp(op,"locationenable") && fields==2) {
+        // Android 11+ exposes the location service shell command. Older
+        // releases use the secure setting for the current user.
+        char *args[]={"/system/bin/sh","-c",
+            "sdk=$(getprop ro.build.version.sdk); "
+            "if [ \"$sdk\" -ge 30 ]; then cmd location set-location-enabled true --user current; "
+            "else settings --user current put secure location_mode 3; fi",NULL};
+        result=run(req,args);
+    } else if (!strcmp(op,"batteryexempt") && fields==2) {
+        char *args[]={"/system/bin/cmd","deviceidle","whitelist","+land.otter.reeler",NULL};
+        result=run(req,args);
     } else if (!strcmp(op,"booth") && fields==2) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-n","land.otter.reeler/.PhotoBoothActivity",NULL}; result=run(req,args);
     } else if (!strcmp(op,"editor") && fields==2) {
@@ -399,16 +424,16 @@ static void command(char *line) {
             char *args[]={"/system/bin/input","keyevent",a,NULL}; result=run(req,args); break;
         }
     } else if (!strcmp(op,"overlay") && fields==2) {
-        char *args[]={"/system/bin/cmd","appops","set","land.otter.reeler","SYSTEM_ALERT_WINDOW","allow",NULL};
+        char *args[]={"/system/bin/cmd","appops","set","--user","current","land.otter.reeler","SYSTEM_ALERT_WINDOW","allow",NULL};
         result=run(req,args);
     } else if (!strcmp(op,"accessibility") && fields==2) {
         char *args[]={"/system/bin/sh","-c",
-            "old=$(settings get secure enabled_accessibility_services); "
+            "old=$(settings --user current get secure enabled_accessibility_services); "
             "case \":$old:\" in *:land.otter.reeler/land.otter.reeler.MediaAccess:*|*:land.otter.reeler/.MediaAccess:*) ;; *) "
             "if [ -z \"$old\" ] || [ \"$old\" = null ]; then old=land.otter.reeler/land.otter.reeler.MediaAccess; "
             "else old=\"$old:land.otter.reeler/land.otter.reeler.MediaAccess\"; fi; "
-            "settings put secure enabled_accessibility_services \"$old\" || exit 1;; esac; "
-            "settings put secure accessibility_enabled 1",NULL};
+            "settings --user current put secure enabled_accessibility_services \"$old\" || exit 1;; esac; "
+            "settings --user current put secure accessibility_enabled 1",NULL};
         result=run(req,args);
     }
     printf("R %u %d\n",req,result);

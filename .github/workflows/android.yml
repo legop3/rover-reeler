@@ -63,6 +63,10 @@ jobs:
           assert request('10 video 1 0 960') == 'R 10 2'
           assert request('11 stopvideo 99') == 'R 11 0'
           assert request('12 snapshot') == 'R 12 2'
+          assert request('13 permission arbitrary') == 'R 13 2'
+          assert request('14 permission scan com.other.app') == 'R 14 2'
+          assert request('15 batteryexempt com.other.app') == 'R 15 2'
+          assert request('16 accessibility com.other.app') == 'R 16 2'
           assert request('8 list').startswith(('D 8 ', 'R 8 ')) 
           p.stdin.close()
           assert p.wait(timeout=5) == 0

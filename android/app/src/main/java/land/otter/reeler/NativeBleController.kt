@@ -1,6 +1,5 @@
 package land.otter.reeler
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -28,9 +27,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicInteger
 
 internal object NativeBlePermissions {
-    fun required():Array<String> = if(Build.VERSION.SDK_INT>=31)
-        arrayOf(Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_ADVERTISE)
-    else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    fun required():List<String> = ProvisionPolicy.blePermissions(Build.VERSION.SDK_INT).mapNotNull { it.permission }
     fun missing(context:Context)=required().filter { context.checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
 }
 
@@ -125,22 +122,26 @@ internal class NativeBleController(
         advertiser=null;advertising=null;advBusy=false;receiptSent=null
     }
     private fun resetRadio(reason:String,t:Long){
+        if(scanStatus==reason&&txStatus=="Unavailable"&&scanCallback==null&&advCallback==null)return
         stopScan();stopAdvertise();receipt=null;lastOnline=emptySet()
-        nextScan=t+3000;nextAdv=t+3000
-        if(scanStatus!=reason||txStatus!="Unavailable"){scanStatus=reason;txStatus="Unavailable";changed()}
+        nextScan=t+1000;nextAdv=t+1000
+        scanStatus=reason;txStatus="Unavailable";changed()
     }
     fun tick(t:Long=now()){
         if(closed)return
+        if(!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)){
+            resetRadio("This phone has no BLE radio",t);return
+        }
         val missing=NativeBlePermissions.missing(context)
         if(missing.isNotEmpty()){
-            resetRadio("Grant Bluetooth permissions in the phone app",t);return
+            resetRadio("Waiting for automatic Bluetooth permission setup",t);return
         }
         if(Build.VERSION.SDK_INT<31&&context.getSystemService(LocationManager::class.java)?.isLocationEnabled==false){
-            resetRadio("Enable Android Location for BLE discovery",t);return
+            resetRadio("Waiting for automatic Location setup",t);return
         }
         val a=runCatching { adapter() }.getOrNull()
         if(a==null){resetRadio("Bluetooth unavailable",t);return}
-        if(!runCatching { a.isEnabled }.getOrDefault(false)){resetRadio("Bluetooth is off",t);return}
+        if(!runCatching { a.isEnabled }.getOrDefault(false)){resetRadio("Waiting for automatic Bluetooth activation",t);return}
         if(scanCallback==null&&t>=nextScan)startScan(a,t)
         val known=targets()
         // Retain receive history for mapped controllers even when offline.
