@@ -165,16 +165,20 @@ class MediaAccess : AccessibilityService() {
         page.surface=if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME
         return page
     }
-    private fun click(n: AccessibilityNodeInfo,profile: ActivityProfile): Boolean {
-        var node: AccessibilityNodeInfo?=n
+    /** Null means Android accepted the semantic click, not that the app
+     * performed a particular business action such as a like. */
+    private fun clickFailure(n:AccessibilityNodeInfo,profile:ActivityProfile):String? {
+        var node:AccessibilityNodeInfo?=n
         repeat(12) {
-            val current=node ?: return false
-            if(current.packageName?.toString()!=profile.packageId || current.isPassword) return false
-            if(current.isEditable || !current.isEnabled)return false
-            if(current.isClickable || current.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK })return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val current=node ?: return "No clickable element or parent"
+            if(current.packageName?.toString()!=profile.packageId||current.isPassword||current.isEditable)
+                return "Target cannot be clicked by a recorded action"
+            if(!current.isEnabled)return "Target is disabled"
+            if(current.isClickable||current.actionList.any { it.id==AccessibilityNodeInfo.ACTION_CLICK })
+                return if(current.performAction(AccessibilityNodeInfo.ACTION_CLICK))null else "Android rejected the click"
             node=current.parent
         }
-        return false
+        return "No clickable element or parent"
     }
     fun probe(profile: ActivityProfile): MediaResult = onMain {
         val surface=inspect(profile).surface
@@ -442,46 +446,68 @@ class MediaAccess : AccessibilityService() {
         ActionStep(if(g.swipe) StepKind.SWIPE else StepKind.TAP,x=x(g.x),y=y(g.y),
             toX=x(g.toX),toY=y(g.toY),duration=g.duration)
     }
-    private data class StepPlan(val surface:Surface,val valid:Boolean,val touch:CompletableFuture<Boolean>?=null,val preflightRejected:Boolean=false)
+    private data class StepPlan(val surface:Surface,val failure:String?=null,
+        val touch:CompletableFuture<Boolean>?=null,val preflightRejected:Boolean=false,val dispatched:Boolean=false)
     /** Resolve readiness and the current step against ONE fresh snapshot.
      * Semantic clicks execute on the same main-thread turn as resolution.
      * No hierarchy or node is reused across separate physical presses. */
     private fun step(profile:ActivityProfile,s:ActionStep,root:RootAccess,allowed:()->Boolean,requireReady:Boolean):StepPlan {
-        if(!allowed())return StepPlan(Surface.UNKNOWN,false)
+        if(!allowed())return StepPlan(Surface.UNKNOWN,"Action cancelled")
         val plan=onMain {
-            if(!allowed())return@onMain StepPlan(Surface.UNKNOWN,false)
+            if(!allowed())return@onMain StepPlan(Surface.UNKNOWN,"Action cancelled")
             val page=inspect(profile)
-            if(requireReady&&page.surface!=Surface.READY)return@onMain StepPlan(page.surface,false,preflightRejected=true)
-            if(page.surface !in setOf(Surface.READY,Surface.HOME))return@onMain StepPlan(page.surface,false)
+            if(requireReady&&page.surface!=Surface.READY)
+                return@onMain StepPlan(page.surface,ActionDiagnostics.surfaceReason(page.surface),preflightRejected=true)
+            if(page.surface !in setOf(Surface.READY,Surface.HOME))
+                return@onMain StepPlan(page.surface,ActionDiagnostics.surfaceReason(page.surface))
             when(s.kind){
                 StepKind.CLICK -> {
                     val node=resolve(page,s.target)
-                    StepPlan(page.surface,node!=null&&allowed()&&click(node,profile))
+                    val reason=when {
+                        !allowed() -> "Action cancelled"
+                        node==null -> "Target missing, hidden or not uniquely identifiable"
+                        else -> clickFailure(node,profile)
+                    }
+                    StepPlan(page.surface,reason,dispatched=reason==null)
                 }
                 StepKind.TAP,StepKind.SWIPE -> {
                     val b=page.bounds
-                    if(b.width()<50||b.height()<50)return@onMain StepPlan(page.surface,false)
+                    if(b.width()<50||b.height()<50)return@onMain StepPlan(page.surface,"App window bounds are too small")
                     fun x(v:Int)=(b.left+b.width()*v/100f).roundToInt()
                     fun y(v:Int)=(b.top+b.height()*v/100f).roundToInt()
                     val touch=beginTouch(ScreenGesture(x(s.x),y(s.y),x(s.toX),y(s.toY),s.duration,s.kind==StepKind.SWIPE),allowed)
-                    StepPlan(page.surface,touch!=null,touch)
+                    StepPlan(page.surface,if(touch==null)if(allowed())"Android did not accept the gesture" else "Action cancelled" else null,
+                        touch,dispatched=touch!=null)
                 }
-                else -> StepPlan(page.surface,true)
+                else -> StepPlan(page.surface)
             }
         }
-        if(!plan.valid||!allowed())return plan.copy(valid=false)
-        val ok=when(s.kind){
+        if(plan.failure!=null)return plan
+        if(!allowed())return plan.copy(failure="Action cancelled")
+        return when(s.kind){
             StepKind.WAIT -> {
                 val deadline=android.os.SystemClock.elapsedRealtime()+s.duration
                 while(allowed()&&android.os.SystemClock.elapsedRealtime()<deadline)
                     Thread.sleep((deadline-android.os.SystemClock.elapsedRealtime()).coerceIn(1,50))
-                allowed()
+                plan.copy(failure=if(allowed())null else "Action cancelled")
             }
-            StepKind.KEY -> root.key(s.key).ok
-            StepKind.TAP,StepKind.SWIPE -> awaitTouch(plan.touch,s.duration,allowed)
-            StepKind.CLICK -> true
+            StepKind.KEY -> {
+                val result=root.key(s.key)
+                plan.copy(failure=if(result.ok)null else result.message,dispatched=result.ok)
+            }
+            StepKind.TAP,StepKind.SWIPE -> {
+                val reason=try {
+                    val completed=plan.touch?.get(s.duration.toLong()+1500,TimeUnit.MILLISECONDS)==true
+                    when {
+                        !allowed() -> "Action cancelled"
+                        !completed -> "Android cancelled the gesture"
+                        else -> null
+                    }
+                }catch(_:java.util.concurrent.TimeoutException){"Timed out waiting for Android gesture completion"}
+                plan.copy(failure=reason)
+            }
+            StepKind.CLICK -> plan
         }
-        return plan.copy(valid=ok)
     }
     /** Startup screens can load asynchronously. Wait for a semantic target,
      * but never retry a click that might already have been executed. */
@@ -508,18 +534,22 @@ class MediaAccess : AccessibilityService() {
         for((index,s) in steps.withIndex()) {
             if(!allowed()) return MediaResult(Surface.UNKNOWN,"Action cancelled",dispatched)
             if(waitForStartupTargets && s.kind==StepKind.CLICK && !awaitStartupTarget(profile,s.target,allowed)) {
-                val state=probe(profile)
-                val label=runCatching { ElementSelector.decode(s.target)?.label() }.getOrNull() ?: s.target
-                return MediaResult(state.surface,"Startup step ${index+1}: element '${label.take(100)}' not available. ${state.message}",dispatched)
+                val surface=runCatching { probe(profile).surface }.getOrDefault(Surface.UNKNOWN)
+                return MediaResult(surface,ActionDiagnostics.step(index,s,if(!allowed())"Action cancelled" else "Startup target did not become available"),dispatched)
             }
-            val result=step(profile,s,root,allowed,physical&&index==0)
+            val result=try { step(profile,s,root,allowed,physical&&index==0) }
+                catch(e:Exception){
+                    val reason=if(e is java.util.concurrent.TimeoutException)"Timed out inspecting or executing the action" else e.message ?: e.javaClass.simpleName
+                    StepPlan(Surface.UNKNOWN,reason)
+                }
             lastSurface=result.surface
-            if(result.preflightRejected)return MediaResult(result.surface,"Activity screen is not ready",notStarted=true)
-            if(!result.valid) {
-                val state=probe(profile)
-                return MediaResult(state.surface,"Action stopped: ${state.message}. Check configured target or gesture.",dispatched)
+            dispatched=dispatched||result.dispatched
+            if(result.failure!=null){
+                // Readiness can guide recovery, but cannot explain the failure.
+                val surface=if(result.preflightRejected||!allowed())result.surface
+                    else runCatching { probe(profile).surface }.getOrDefault(result.surface)
+                return MediaResult(surface,ActionDiagnostics.step(index,s,result.failure),dispatched,notStarted=result.preflightRejected)
             }
-            if(s.kind!=StepKind.WAIT) dispatched=true
             if(index<steps.lastIndex && (s.kind==StepKind.CLICK || s.kind==StepKind.KEY)) Thread.sleep(120)
         }
         // The physical path needs no redundant post-action scan. The

@@ -86,6 +86,8 @@ internal class Station(
     private val missingSince = mutableMapOf<String, Long>()
     private val missingReported = mutableSetOf<String>()
     private var lastFailure: String? = null
+    private val actionFailures=mutableMapOf<Control,String>()
+    private val recoveryNotice=RecoveryNotice()
     private fun now() = SystemClock.elapsedRealtime()
     private val emptyProfile = ActivityProfile("unconfigured","No activity","",false)
     private fun mode() = config().profiles.firstOrNull { it.id == config().activity } ?: emptyProfile
@@ -408,12 +410,13 @@ internal class Station(
     private fun observeDisplay(t:Long){
         if(cycle.observe(t,power.isInteractive)){
             epoch++;presses.reset();runtime(mode()).deactivate();startupPending=true;nextProbe=0
-            status="Asleep"
+            status="Asleep";recoveryNotice.reset()
         }
     }
     private fun cancel() {
         epoch++; displayIntent++; booth.deactivate(); presses.reset(); nextProbe = 0L
         cycle.reset(now(),maintenance,power.isInteractive); startupPending = true; chatRequested=null
+        recoveryNotice.reset();actionFailures.clear()
     }
     fun initialize() {
         initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; cycle.reset(now(),maintenance,power.isInteractive); refreshApps(); ble.start(); changed()
@@ -695,6 +698,7 @@ internal class Station(
         if(cycle.shouldSleep(t,config().idleSeconds*1000L,awake,held)&&pending==null){
             if(t<nextSleep)return
             nextSleep=t+5000;cycle.sleeping();presses.reset();runtime(mode()).deactivate();startupPending=true
+            recoveryNotice.reset()
             val intent=displayIntent
             job({ allowed ->
                 val result=synchronized(displayCommandLock){if(allowed()&&intent==displayIntent)root.screen(false) else RootAccess.Result(false,"Cancelled")}
@@ -702,7 +706,7 @@ internal class Station(
             },{ result->
                 if(intent==displayIntent){
                     if(!power.isInteractive){cycle.asleep();status="Asleep"}
-                    else if(result.message.startsWith("Sleep failed")){cycle.preparing();failure(result.message)}
+                    else if(result.message.startsWith("Sleep failed")){cycle.preparing();failure(result.message,alert=false)}
                     else {cycle.preparing();status=result.message}
                 }
             })
@@ -726,15 +730,19 @@ internal class Station(
         if(request!=null){
             val started=now()
             job({allowed->activityRuntime.perform(m,request.control,allowed)},{result->
-                if(result.surface==Surface.READY)cycle.prepared(now())
+                if(result.surface==Surface.READY){cycle.prepared(now());recoveryNotice.reset()}
                 else {presses.reset();startupPending=true;cycle.failed(now(),result.surface!=Surface.BLOCKED)}
-                status=result.message
+                status=if(result.surface==Surface.READY)"Ready: ${m.title}" else "Restoring ${m.title}"
                 if(result.dispatched)dispatched++
                 lastAction=JSONObject().put("control",request.control.label).put("state",if(result.completed)"Completed" else "Failed")
                     .put("message",result.message).put("time",System.currentTimeMillis())
                     .put("queueMs",started-request.accepted).put("executionMs",now()-started)
                 nextProbe=if(pending!=null)0 else now()+350
-                if(!result.completed)failure(result.message) else if(ready)lastFailure=null
+                if(!result.completed){
+                    val detail="${m.title}, ${request.control.label}: ${result.message}"
+                    if(actionFailures.put(request.control,detail)!=detail)event(detail,false)
+                }else actionFailures.remove(request.control)
+                if(ready)lastFailure=null
             })
             return
         }
@@ -750,7 +758,7 @@ internal class Station(
         },{Preparation(MediaResult(Surface.UNKNOWN,it.message ?: "Activity preparation failed"),retryable=true)}) { result->
             status=result.result.message
             if(result.ready){
-                val newlyReady=!ready;cycle.prepared(now());startupPending=false;lastFailure=null
+                val newlyReady=!ready;cycle.prepared(now());startupPending=false;lastFailure=null;recoveryNotice.reset()
                 if(newlyReady)cycle.touch(now())
                 if(pending!=null)nextProbe=0
                 finishChatRequest(ChatPresentation.readyMessage(m.title,activeControls()))
@@ -758,7 +766,8 @@ internal class Station(
                 presses.reset();startupPending=true;cycle.failed(now(),result.retryable&&!probeOnly)
                 val reason=result.result.message
                 val announced=if(!result.retryable&&!probeOnly)finishChatRequest("Could not start ${m.title}: $reason. Operator assistance may be needed.") else false
-                failure(reason,alert=!announced)
+                failure(reason,alert=false)
+                if(recoveryNotice.failed(now(),announced))event("${m.title} is unavailable. Operator assistance may be needed.",true)
             }
         }
     }
