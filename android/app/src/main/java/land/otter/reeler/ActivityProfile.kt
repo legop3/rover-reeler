@@ -21,7 +21,7 @@ data class ActionStep(val kind: StepKind, val target: String = "", val x: Int = 
     companion object {
         const val FAST_SWIPE_MS=140
         /** A single swipe is an interactive flick, not a replay of the
-         * teaching operator\u0027s finger dwell time. Preserve intentional
+         * teaching operator's finger dwell time. Preserve intentional
          * multi-step timing and startup navigation. */
         fun interactive(steps:List<ActionStep>):List<ActionStep> =
             if(steps.size==1&&steps[0].kind==StepKind.SWIPE)listOf(steps[0].copy(duration=steps[0].duration.coerceAtMost(FAST_SWIPE_MS))) else steps

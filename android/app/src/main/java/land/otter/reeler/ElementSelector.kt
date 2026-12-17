@@ -22,9 +22,19 @@ internal data class ElementSelector(
         (id.isEmpty() || id==node.id) && (text.isEmpty() || text==node.text) &&
         (description.isEmpty() || description==node.description) && (role.isEmpty() || role==node.role) &&
         (scope.isEmpty() || scope in node.context)
-    fun resolve(nodes:List<ElementIdentity>):Int? {
-        val found=nodes.indices.filter { matches(nodes[it]) }
-        return if(found.size==count) found[occurrence] else null
+    fun resolve(nodes:List<ElementIdentity>):Int? = resolveMatching(nodes.size){matches(nodes[it])}
+    /** Preserve exact group-size/occurrence semantics without constructing
+     * identities for every accessibility node in the fast path. */
+    fun resolveMatching(size:Int,match:(Int)->Boolean):Int? {
+        var found=0
+        var selected:Int?=null
+        for(index in 0 until size){
+            if(!match(index))continue
+            if(found==occurrence)selected=index
+            found++
+            if(found>count)return null
+        }
+        return if(found==count)selected else null
     }
     fun label() = listOf(description,text,id.substringAfterLast('/'),role.substringAfterLast('.')).first { it.isNotBlank() } +
         (if(count>1) " (${occurrence+1} of $count)" else "")

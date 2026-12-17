@@ -102,6 +102,27 @@ class PhotoBoothTest {
             try{library.capture(profile(),config.server){it.write(1);true};fail("Private photo should not be uploaded")}catch(_:java.io.IOException){}
         }finally{sharing.close();dir.delete()}
     }
+    @Test fun unavailableMetadataDoesNotAllowReplayableHostedPost(){
+        val root=Files.createTempDirectory("reeler-hosted-metadata").toFile()
+        val dir=java.io.File(root,"photos")
+        dir.writeText("unavailable")
+        val library=PhotoLibrary(dir)
+        val saved=library.capture(profile(true),"https://mrr.example"){it.write(42);true}
+        dir.delete();assertTrue(dir.mkdir())
+        library.update(saved.id){it.copy(state=PhotoState.UPLOADING)}
+        library.update(saved.id){it.copy(state=PhotoState.UPLOADED,url="https://files.catbox.moe/a.jpg")}
+        val backup=java.io.File(root,"backup")
+        assertTrue(dir.renameTo(backup));dir.writeText("unavailable again")
+        try{
+            library.update(saved.id){it.copy(state=PhotoState.POSTING)}
+            fail("Should not post without persisting the transition")
+        }catch(_:java.io.IOException){}
+        assertEquals(PhotoState.FAILED,library.get(saved.id)?.state)
+        assertEquals("https://files.catbox.moe/a.jpg",library.get(saved.id)?.url)
+        dir.delete();assertTrue(backup.renameTo(dir))
+        assertEquals(PhotoState.UPLOADED,PhotoLibrary(dir).get(saved.id)?.state)
+        root.deleteRecursively()
+    }
     @Test fun failedMemoryUploadsRetainBytesForExplicitRetry(){
         val path=Files.createTempFile("reeler-unwritable",".file").toFile()
         val library=PhotoLibrary(path)

@@ -525,8 +525,10 @@ internal class Station(
         if (testUntil > t) { lastTest = "${control.label} pressed"; changed(); return }
         if (!enabled()) return
         lastPhysical = t
-        if(t-received>=PressGate.LIVE_TTL){inputOverflow.incrementAndGet();return}
-        if (!presses.offer(control, received, preparing=!ready||!power.isInteractive||keyguard.isKeyguardLocked)) return
+        val preparing=!ready||!power.isInteractive||keyguard.isKeyguardLocked
+        val lifetime=if(preparing)PressGate.PREPARE_TTL else PressGate.LIVE_TTL
+        if(t-received>=lifetime){inputOverflow.incrementAndGet();return}
+        if (!presses.offer(control, received, preparing=preparing)) return
         accepted++
         lastAction=JSONObject().put("control",control.label).put("state","Waiting").put("message","Preparing or executing activity").put("time",System.currentTimeMillis())
         // Dispatch immediately from the physical event, not the periodic

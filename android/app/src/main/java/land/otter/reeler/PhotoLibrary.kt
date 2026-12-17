@@ -54,6 +54,7 @@ internal class PhotoLibrary(private val dir:File) {
         fun validId(id:String)=id.matches(Regex("[a-f0-9]{32}"))
     }
     private val records=LinkedHashMap<String,PhotoRecord>()
+    private val durable=HashMap<String,PhotoRecord>()
     private val sizes=HashMap<String,Long>()
     private val memory=HashMap<String,ByteArray>()
     private val pendingIds=LinkedHashSet<String>()
@@ -69,6 +70,7 @@ internal class PhotoLibrary(private val dir:File) {
         val loaded=ids.mapNotNull { id->
             val file=image(id)
             val saved=runCatching { PhotoRecord.parse(JSONObject(metadata(id).readText())).also { require(it.id==id) } }.getOrNull()
+            if(saved!=null)durable[id]=saved
             val record=if(file.isFile) {
                 sizes[id]=file.length();localBytes+=file.length()
                 (saved ?: PhotoRecord(id,file.lastModified(),"","Photo Booth","",PhotoState.LOCAL,detail="Recovered local photo")).copy(storage=PhotoStorage.LOCAL)
@@ -94,7 +96,10 @@ internal class PhotoLibrary(private val dir:File) {
             catch(_:AtomicMoveNotSupportedException){Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING)}
         }finally{tmp.delete()}
     }
-    private fun persist(record:PhotoRecord)=atomic(metadata(record.id)){it.write(record.json().toString().toByteArray(Charsets.UTF_8))}
+    private fun persist(record:PhotoRecord){
+        atomic(metadata(record.id)){it.write(record.json().toString().toByteArray(Charsets.UTF_8))}
+        durable[record.id]=record
+    }
     private fun remember(record:PhotoRecord){
         records[record.id]=record
         if(record.state in setOf(PhotoState.QUEUED,PhotoState.UPLOADED))pendingIds.add(record.id) else pendingIds.remove(record.id)
@@ -158,18 +163,17 @@ internal class PhotoLibrary(private val dir:File) {
         }
         val saved=runCatching { persist(next) }
         if(saved.isFailure){
-            if(old.storage==PhotoStorage.LOCAL){
-                // If the previous durable state can be automatically replayed,
-                // never start an upload/post without first committing its
-                // in-progress state. Missing metadata recovers as LOCAL, and
-                // interrupted in-progress metadata recovers as UNCERTAIN.
-                val durable=runCatching { PhotoRecord.parse(JSONObject(metadata(id).readText())).state }.getOrNull()
-                val starting=next.state in setOf(PhotoState.UPLOADING,PhotoState.POSTING)
-                if(starting&&durable in setOf(PhotoState.QUEUED,PhotoState.UPLOADED)){
-                    val detail="Cannot update photo metadata; no upload or chat message was started."
-                    remember(old.copy(state=PhotoState.FAILED,detail=detail))
-                    throw IOException(detail,saved.exceptionOrNull())
-                }
+            // Retain the last known on-disk state in RAM. Reading the same
+            // failing filesystem here cannot establish that metadata is absent.
+            val previous=durable[id]
+            val starting=next.state in setOf(PhotoState.UPLOADING,PhotoState.POSTING)
+            val replayable=previous!=null&&previous.storage!=PhotoStorage.MEMORY&&
+                previous.state in setOf(PhotoState.QUEUED,PhotoState.UPLOADED)
+            val unknown=previous==null&&metadata(id).exists()
+            if(starting&&(replayable||unknown)){
+                val detail="Cannot update photo metadata; no upload or chat message was started."
+                remember(old.copy(state=PhotoState.FAILED,detail=detail))
+                throw IOException(detail,saved.exceptionOrNull())
             }
             // A successful upload or post is not undone because the disk
             // filled. Preserve its result in RAM and explain restart risk.
@@ -193,6 +197,7 @@ internal class PhotoLibrary(private val dir:File) {
         val metadataRemoved=metadata(id).delete()||!metadata(id).exists()
         localBytes-=sizes.remove(id) ?: 0L
         records.remove(id);memory.remove(id);pendingIds.remove(id);revision++;firstPage=null
+        if(metadataRemoved)durable.remove(id)
         check(metadataRemoved){"Photo removed, but its metadata could not be deleted"}
     }
     @Synchronized fun json(offset:Int=0):JSONObject {

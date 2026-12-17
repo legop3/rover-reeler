@@ -37,6 +37,8 @@ class MediaAccess : AccessibilityService() {
             private set
     }
     private val main = Handler(Looper.getMainLooper())
+    private val blockedLabels=listOf("confirm your identity","verify it's you","verify it’s you","security challenge","suspicious activity",
+        "captcha","action blocked","sign in to continue","log in to continue","enter your password")
     override fun onServiceConnected() { super.onServiceConnected(); connected = this }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { /* Inspect the current tree at selection and execution time. */ }
     override fun onInterrupt() {}
@@ -88,13 +90,12 @@ class MediaAccess : AccessibilityService() {
         val blocked = nodes.any { n ->
             n.isPassword || labels(n).any { label ->
                 val t=label.lowercase(java.util.Locale.ROOT)
-                listOf("confirm your identity","verify it's you","verify it’s you","security challenge","suspicious activity",
-                    "captcha","action blocked","sign in to continue","log in to continue","enter your password").any { t.contains(it) }
+                blockedLabels.any { t.contains(it) }
             }
         }
         val bounds = Rect().also { root.getBoundsInScreen(it) }
         val page=Page(Surface.HOME,nodes,bounds,parents)
-        val ready = profile.readyTarget.isBlank() || resolve(page,profile.readyTarget)!=null
+        val ready = !blocked && (profile.readyTarget.isBlank() || resolve(page,profile.readyTarget)!=null)
         page.surface=if(blocked) Surface.BLOCKED else if(ready) Surface.READY else Surface.HOME
         return page
     }
@@ -166,8 +167,38 @@ class MediaAccess : AccessibilityService() {
     private fun resolve(page:Page,target:String):AccessibilityNodeInfo? {
         val selector=ElementSelector.decode(target)
         if(selector==null)return page.nodes.filter { matches(it,target) }.singleOrNull()
-        val (visible,identities)=identities(page)
-        return selector.resolve(identities)?.let { visible[it] }
+        // In routine input, inspect only selector fields that matter and
+        // ancestor context only for matching candidates. Teaching still builds
+        // the full identity inventory. No node is cached across snapshots.
+        page.identityCache?.let { (visible,identities)->return selector.resolve(identities)?.let { visible[it] } }
+        return selector.resolveMatching(page.nodes.size){index->
+            val n=page.nodes[index]
+            if(selector.id.isNotEmpty()&&safe(n.viewIdResourceName)!=selector.id)return@resolveMatching false
+            if(selector.text.isNotEmpty()&&safe(n.text)!=selector.text)return@resolveMatching false
+            if(selector.description.isNotEmpty()&&safe(n.contentDescription)!=selector.description)return@resolveMatching false
+            if(selector.role.isNotEmpty()&&safe(n.className)!=selector.role)return@resolveMatching false
+            if(!usable(n))return@resolveMatching false
+            if(selector.scope.isEmpty())return@resolveMatching true
+            val field=selector.scope.substringBefore(':')
+            val expected=selector.scope.substringAfter(':',"")
+            if(expected.isEmpty()||expected.length>165)return@resolveMatching false
+            var parent=page.parents[index]
+            repeat(5){
+                if(parent<0)return@resolveMatching false
+                val ancestor=page.nodes[parent]
+                if(!ancestor.isPassword&&!ancestor.isEditable){
+                    val value=when(field){
+                        "id"->safe(ancestor.viewIdResourceName)
+                        "text"->safe(ancestor.text)
+                        "description"->safe(ancestor.contentDescription)
+                        else->""
+                    }
+                    if(value==expected)return@resolveMatching true
+                }
+                parent=page.parents[parent]
+            }
+            false
+        }?.let { page.nodes[it] }
     }
     private data class Choice(val node:AccessibilityNodeInfo,val selector:ElementSelector,val bounds:Rect,val resourceSelector:ElementSelector?)
     private fun choices(page:Page,profile:ActivityProfile,x:Int,y:Int,requireClick:Boolean):List<Choice> {

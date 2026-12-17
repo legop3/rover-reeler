@@ -121,4 +121,14 @@ class CoreTest {
         for (text in listOf("reeler reboot", "reeler next", "hello reeler", "reelers status", "reeler status now", "!reeler status"))
             assertNull(publicCommand(text, "reeler"))
     }
+    @Test fun selectorFastPathPreservesExactOccurrenceAndRejectsChangedGroup(){
+        val selector=ElementSelector(id="app:id/control",occurrence=1,count=2)
+        val nodes=listOf(ElementIdentity(id="app:id/control"),ElementIdentity(id="other"),
+            ElementIdentity(id="app:id/control"))
+        assertEquals(selector.resolve(nodes),selector.resolveMatching(nodes.size){selector.matches(nodes[it])})
+        assertEquals(2,selector.resolveMatching(3){it!=1})
+        assertNull(selector.resolveMatching(3){true})
+        assertNull(selector.resolveMatching(3){it==0})
+    }
+
 }
