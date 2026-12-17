@@ -36,6 +36,9 @@ class MainActivity : Activity() {
         }
         setContentView(web)
         web.loadUrl(home)
+        val missing=NativeBlePermissions.missing(this)
+        if(missing.isNotEmpty()&&packageManager.hasSystemFeature("android.hardware.bluetooth_le"))
+            requestPermissions(missing.toTypedArray(),42)
     }
     override fun onResume() {
         super.onResume()

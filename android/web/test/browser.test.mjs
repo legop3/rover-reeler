@@ -19,10 +19,11 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     build:{versionName:'0.5.0-dev.31',versionCode:1031,revision:'test-revision'},
     station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
       accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:false},
-      controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
+      controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false,transport:'HID'}, {id:'ble-010203040506',name:'Reeler Controller 040506',captured:false,transport:'BLE',diagnostics:{firmware:'1.0.0-dev.1',rssi:-42,uptimeMinutes:5,receivedPresses:3}}], nativeBle:{scan:'Listening',advertising:'Broadcasting',permissions:true,received:3,duplicates:8,stale:0,acknowledged:3}, learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
       apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
   let saves = 0, checks = 0, captures=0, taught=0, launches=0, inspected=0, burstVideo=null, activeGestures=0, booths=0;
+  const learnedDevices=[];
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -101,7 +102,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       if (req.url === '/api/station') {
         const data = JSON.parse(body);
         if (data.operation === 'learn') {
-          assert.equal(data.device,'0123456789abcdef');
+          learnedDevices.push(data.device);
+          assert.ok(['ble-010203040506','0123456789abcdef'].includes(data.device));
           state.station.learning = data.control;
           state.station.learnStatus = 'Waiting for physical press';
         }
@@ -164,11 +166,18 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('Root check requested.', { exact: true }).waitFor();
     assert.equal(checks, 1);
     await page.getByRole('button', { name: 'Controller', exact: true }).click();
+    await page.getByLabel('Connected external controller',{exact:true}).selectOption('ble-010203040506');
+    await page.getByText('Firmware: 1.0.0-dev.1 · Signal: -42 dBm',{exact:true}).waitFor();
+    await page.getByRole('button', {name:'Learn button',exact:true}).first().click();
+    await page.getByText('Waiting for physical press',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'End learning / test'}).click();
+    await page.getByText('Learning or test ended',{exact:true}).waitFor();
     await page.getByLabel('Connected external controller',{exact:true}).selectOption('0123456789abcdef');
     await page.getByRole('button', { name: 'Learn button', exact: true }).first().click();
     await page.getByText('Waiting for physical press', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'End learning / test' }).click();
     await page.getByText('Learning or test ended', { exact: true }).waitFor();
+    assert.deepEqual(learnedDevices,['ble-010203040506','0123456789abcdef']);
     await page.getByRole('button', { name: 'Activities', exact: true }).click();
     await page.getByRole('button', { name: 'Select activity', exact: true }).last().click();
     await page.getByText('YouTube Shorts: Maintenance', { exact: true }).waitFor();

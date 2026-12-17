@@ -41,7 +41,8 @@ internal class Station(
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "reeler:controller").apply { setReferenceCounted(false) }
     private var tone: ToneGenerator? = null
-    private var inventory = emptyList<ControllerDevice>()
+    private var hidInventory = emptyList<ControllerDevice>()
+    private val inventory get()=hidInventory+ble.devices()
     private var inventoryKnown = false
     private var inventoryError: String? = null
     private var scanning = false
@@ -76,6 +77,10 @@ internal class Station(
     private var dispatched = 0L
     private val inputOverflow=AtomicLong()
     private var lastAction:JSONObject?=null
+    private fun bleTargets()=(config().bindings.values.map { it.device }+listOfNotNull(learning?.device)).filter(BleProtocol::isNative).toSet()
+    private val ble=NativeBleController(context,executor,::bleTargets,{ (if(power.isInteractive)BleProtocol.AWAKE else 0) or
+        (if(maintenance)BleProtocol.MAINTENANCE else 0) or (if(ready&&enabled())BleProtocol.READY else 0) },{epoch},::physical,changed)
+    private fun controlActive(id:String)=if(BleProtocol.isNative(id))ble.online(id)&&(enabled()||testUntil>now()||learning?.device==id) else captures[id]?.ready==true
     private val missingSince = mutableMapOf<String, Long>()
     private val missingReported = mutableSetOf<String>()
     private var lastFailure: String? = null
@@ -131,7 +136,7 @@ internal class Station(
         else -> availabilityReason(mode())
     }
     fun modes()=ChatPresentation.modes(config().command,activities(),mode().id)
-    private fun activeControls()=config().bindings.values.count { captures[it.device]?.ready==true }
+    private fun activeControls()=config().bindings.values.count { controlActive(it.device) }
     fun chatStatus():String {
         val m=mode()
         val state=when {
@@ -384,7 +389,7 @@ internal class Station(
         lastLaunch = -10000L; startupPending = true; wakeForPreparation=false; chatRequested=null
     }
     fun initialize() {
-        initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; wakeForPreparation=!maintenance; lastPhysical = now(); refreshApps(); changed()
+        initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; wakeForPreparation=!maintenance; lastPhysical = now(); refreshApps(); ble.start(); changed()
     }
     fun configurationChanged() { changed() }
     fun pause(reason: String = "Maintenance") {
@@ -451,8 +456,8 @@ internal class Station(
             val result = runCatching { driver.inventory() }
             enqueue {
                 scanning = false
-                result.onSuccess { inventory = it; inventoryKnown = true; inventoryError = null }
-                    .onFailure { inventoryError = it.message ?: "Controller inventory unavailable"; inventoryKnown = false; inventory = emptyList() }
+                result.onSuccess { hidInventory = it; inventoryKnown = true; inventoryError = null }
+                    .onFailure { inventoryError = it.message ?: "Controller inventory unavailable"; inventoryKnown = false; hidInventory = emptyList() }
                 changed()
             }
         }
@@ -467,13 +472,14 @@ internal class Station(
             testUntil > t || enabled() -> config().bindings.values.map { it.device }.toSet()
             else -> emptySet()
         }
-        val devices = inventory.associateBy { it.id }
+        val devices = hidInventory.associateBy { it.id }
         for (id in captures.filter { (id, slot) ->
             id !in desired || devices[id]?.path != slot.device.path || (!slot.ready && t - slot.start > 6000)
         }.keys.toList()) {
             captures.remove(id)?.capture?.close(); retryAfter[id] = t + 1000
         }
         for (id in desired) {
+            if(BleProtocol.isNative(id))continue
             val device = devices[id] ?: continue
             if (id in captures || t < (retryAfter[id] ?: 0L)) continue
             val token = ++captureToken
@@ -544,9 +550,9 @@ internal class Station(
     private fun health(t: Long) {
         val assigned = config().bindings.values.map { it.device }.toSet()
         missingSince.keys.retainAll(assigned); missingReported.retainAll(assigned)
-        if (!inventoryKnown) return
         val online = inventory.map { it.id }.toSet()
         for (id in assigned) {
+            if(!BleProtocol.isNative(id)&&!inventoryKnown)continue
             val name = config().bindings.values.first { it.device == id }.name
             if (id !in online) {
                 val since = missingSince.getOrPut(id) { t }
@@ -582,7 +588,7 @@ internal class Station(
         workerJob(work,{ MediaResult(Surface.UNKNOWN,it.message ?: "Activity operation failed") },complete)
     fun tick() {
         if (closed || !initialized) return
-        val t = now(); scan(t)
+        val t = now(); ble.tick(t); scan(t)
         video?.takeIf { it.active }?.let { stream ->
             val size=screenSize()
             if(!rootOk() || !power.isInteractive || size.x!=stream.width || size.y!=stream.height) stream.close()
@@ -710,19 +716,20 @@ internal class Station(
             }))
             .put("apps",JSONArray(applications.map { JSONObject().put("packageId",it.packageId).put("label",it.label) }))
             .put("setupProfile",setupProfile).put("setupStatus",setupStatus).put("setupBusy",setupBusy() && maintenance)
-            .put("controllers", JSONArray(inventory.map { it.json().put("captured", captures[it.id]?.ready == true) }))
+            .put("controllers", JSONArray(inventory.map { d -> d.json().put("captured",controlActive(d.id)).apply { if(d.native)put("diagnostics",ble.diagnostics(d.id)) } }))
+            .put("nativeBle",ble.json())
             .put("controllerError", inventoryError ?: JSONObject.NULL)
             .put("bindings", JSONArray(Control.entries.map { control ->
                 val b = config().bindings[control]
                 JSONObject().put("control", control.name).put("label", control.label)
                     .put("binding", b?.json() ?: JSONObject.NULL).put("connected", b != null && b.device in online)
-                    .put("captured", b != null && captures[b.device]?.ready == true)
+                    .put("captured", b != null && controlActive(b.device))
             }))
             .put("learning", learning?.control?.name ?: JSONObject.NULL).put("testing", testUntil > now())
             .put("learnStatus", learnStatus).put("lastTest", lastTest ?: JSONObject.NULL).put("stats", stats())
     }
     fun close() {
-        closed = true; cancel(); video?.close(); video=null; releaseCaptures(); booth.close()
+        closed = true; cancel(); video?.close(); video=null; releaseCaptures(); ble.close(); booth.close()
         if (lock.isHeld) lock.release()
         tone?.release(); scanner.shutdownNow(); worker.shutdownNow(); desktopWorker.shutdownNow()
     }

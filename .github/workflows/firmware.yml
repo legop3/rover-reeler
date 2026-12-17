@@ -28,18 +28,19 @@ jobs:
             /tmp/firmware-test
           done
       - uses: docker/setup-buildx-action@v3
-      - name: Compile and export all variants
-        run: docker buildx build --target firmware-export --platform linux/amd64 --output type=local,dest=dist firmware
+      - name: Compile and export native controller
+        run: docker buildx build --target firmware-export --platform linux/amd64 --build-arg REELER_BUILD="$GITHUB_RUN_NUMBER" --output type=local,dest=dist firmware
       - name: Verify and checksum release files
         working-directory: dist
         run: |
           set -euo pipefail
-          for file in bootloader.bin partition-table.bin freepbxselect_gamepad.bin freepbxselect-gamepad.bin keyboard-bootloader.bin keyboard-partition-table.bin freepbxselect_keyboard.bin freepbxselect-keyboard.bin keepalive-bootloader.bin keepalive-partition-table.bin freepbxselect_keyboard_keepalive.bin freepbxselect-keyboard-keepalive.bin; do
+          for file in bootloader.bin partition-table.bin "reeler-controller-1.0.0-dev.$GITHUB_RUN_NUMBER.bin" "reeler-controller-1.0.0-dev.$GITHUB_RUN_NUMBER-app.bin"; do
             test -s "$file"
           done
-          test "$(find . -maxdepth 1 -name '*.bin' | wc -l)" -eq 12
+          test "$(find . -maxdepth 1 -name '*.bin' | wc -l)" -eq 4
           sha256sum *.bin > SHA256SUMS
           cp ../firmware/README.md FLASHING.md
+          cp ../firmware/PROTOCOL.md PROTOCOL.md
       - uses: actions/upload-artifact@v4
         with:
           name: esp32-firmware
@@ -80,6 +81,6 @@ jobs:
           fi
           gh release create "$tag" dist/* \
             --target "$GITHUB_SHA" \
-            --title "ESP32 firmware (${GITHUB_SHA:0:12})" \
-            --notes "Standalone ESP32 controller firmware. Includes keyboard, keyboard with power-bank keep-alive, and gamepad builds. See FLASHING.md for wiring and pairing-preserving updates. Existing working controllers do not need to be reflashed." \
+            --title "Reeler Controller 1.0.0-dev.${GITHUB_RUN_NUMBER} (${GITHUB_SHA:0:12})" \
+            --notes "Native connectionless BLE controller with built-in power-bank keep-alive. See FLASHING.md for wiring and installation. Requires compatible Rover Reeler APK." \
             --latest=false

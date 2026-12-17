@@ -128,23 +128,38 @@ function Controller({ s, operate, busy, online }) {
   const selected = devices.some(d => d.id === device) ? device : devices[0]?.id || '';
   if (!station) return <Card title="Controller">Waiting for controller service…</Card>;
   const disabled = busy || !online || !s.root;
+  const selectedDevice=devices.find(d=>d.id===selected);
+  const native=station.nativeBle;
   return <>
     <Card title="Physical controller" meta={station.maintenance ? 'Maintenance' : 'Active'}>
-      <Muted>Choose a dedicated rover controller. While it is learned, tested or active, its selected Linux input node is exclusively intercepted. Other devices remain available to Android. Do not select your human keyboard.</Muted>
+      <Muted>Power on your Reeler controller and select it below. Native BLE controllers are discovered automatically, without Android pairing. Ordinary keyboards and gamepads still work; their selected input node is exclusively intercepted while in use.</Muted>
       {!station.maintenance && <Button disabled={disabled} onClick={() => operate('maintenance')}>Enter maintenance to edit controls</Button>}
       <Field label="Connected external controller">
         <select className="field-input px-2 py-2" value={selected} onChange={e => setDevice(e.target.value)} disabled={disabled || !station.maintenance || !!station.learning}>
           {!devices.length && <option value="">No compatible controller detected</option>}
-          {devices.map(d => <option key={d.id} value={d.id}>{d.name}{d.captured ? ' (intercepted)' : ''}</option>)}
+          {devices.map(d => <option key={d.id} value={d.id}>{d.name}{d.transport==='BLE'?' (native BLE)':d.captured?' (intercepted)':''}</option>)}
         </select>
       </Field>
       {station.controllerError && <p className="text-amber-300 text-sm">{station.controllerError}</p>}
+      {native&&<>
+        <Muted>Native BLE: {native.scan} · Phone status: {native.advertising}</Muted>
+        {!native.permissions&&<Muted>Open Reeler on the phone and grant its Nearby devices permission (Location on older Android). If denied, enable it in Android App info → Permissions.</Muted>}
+        {native.error&&<p className="text-amber-300 text-sm">{native.error}</p>}
+      </>}
       <p role="status" className="text-sm">{station.learnStatus}</p>
       {station.lastTest && <p className="text-green-300 text-sm">{station.lastTest}</p>}
     </Card>
-    {station.bindings.map(b => <Card key={b.control} title={b.label} meta={b.binding ? b.captured ? 'Intercepted' : b.connected ? 'Connected' : 'Disconnected' : 'Not learned'}>
+    {selectedDevice?.transport==='BLE'&&<Card title="Native controller" meta="Discovered">
+      <p className="text-sm">{selectedDevice.name}</p>
+      <Muted>Firmware: {selectedDevice.diagnostics?.firmware||'Waiting for information'} · Signal: {selectedDevice.diagnostics?.rssi??'Unknown'} dBm</Muted>
+      <Muted>Uptime: {selectedDevice.diagnostics?.uptimeMinutes==null?'Unknown':selectedDevice.diagnostics.uptimeMinutes+' min'} · Presses received: {selectedDevice.diagnostics?.receivedPresses??0}</Muted>
+      <Muted>Learn the three physical buttons to register this controller. No Bluetooth connection is required. The phone LED follows appliance state once registered.</Muted>
+      <a className="text-sm underline" href="https://github.com/legop3/rover-reeler/releases" target="_blank" rel="noreferrer">Controller firmware releases</a>
+    </Card>}
+    {native&&<Card title="BLE diagnostics"><Muted>Unique events received: {native.received} · Repeated advertisements: {native.duplicates} · Stale events: {native.stale} · Receipt broadcasts: {native.acknowledged}</Muted></Card>}
+    {station.bindings.map(b => <Card key={b.control} title={b.label} meta={b.binding ? b.captured ? (b.binding.type===4?'Listening':'Intercepted') : b.connected ? 'Connected' : 'Disconnected' : 'Not learned'}>
       <Muted>{({NEXT:'Front left',LIKE:'Front right',PREVIOUS:'Side'})[b.control]}</Muted>
-      {b.binding && <p className="text-sm">{b.binding.name} · {b.binding.type === 1 ? 'Button ' + b.binding.code : 'Direction ' + b.binding.code + ' / ' + b.binding.direction}</p>}
+      {b.binding && <p className="text-sm">{b.binding.name} · {(b.binding.type === 1 || b.binding.type === 4) ? 'Button ' + b.binding.code : 'Direction ' + b.binding.code + ' / ' + b.binding.direction}</p>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={disabled || !station.maintenance || !selected || !!station.learning || station.testing}
           onClick={() => operate('learn', { control: b.control, device: selected })}>{station.learning === b.control ? 'Waiting for press…' : b.binding ? 'Relearn' : 'Learn button'}</Button>
@@ -158,7 +173,7 @@ function Controller({ s, operate, busy, online }) {
         <Button disabled={disabled || !station.maintenance || !station.bindings.some(b => b.binding) || !!station.learning || station.testing} onClick={() => operate('test')}>Test learned buttons</Button>
         <Button disabled={disabled || (!station.learning && !station.testing)} onClick={() => operate('cancelLearn')}>End learning / test</Button>
       </div>
-      <Muted>Disable Key Mapper's mappings for this controller before resuming the appliance.</Muted>
+      <Muted>For ordinary keyboards or gamepads, disable Key Mapper's mappings before resuming. Native BLE does not generate Android key events.</Muted>
     </Card>
   </>;
 }

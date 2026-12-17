@@ -1,7 +1,5 @@
 build*/
 sdkconfig
 sdkconfig.old
-sdkconfig.keepalive
-sdkconfig.keepalive.old
 .git
 *.bin

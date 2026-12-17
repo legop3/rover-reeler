@@ -1,5 +1,4 @@
-// Optional, deliberately wasteful CPU load for low-current power banks.
-// Never use Wi-Fi: the Classic Bluetooth keyboard shares its radio.
+// Built-in CPU load for low-current power banks. No Wi-Fi radio activity.
 #include <stdint.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -56,16 +55,16 @@ static void load_worker(void *arg) {
 void keepalive_start(void) {
     TaskHandle_t first=NULL;
     epoch_us=esp_timer_get_time();
-    // Priority 1 is below the existing button controller (5) and Bluetooth.
+    // Priority 1 is below the button controller (5) and Bluetooth.
     if(xTaskCreatePinnedToCore(load_worker,"bank_load0",2048,(void *)(uintptr_t)0,
                               1,&first,0)!=pdPASS) {
-        ESP_LOGW(TAG,"Could not start power-bank load; keyboard remains available");
+        ESP_LOGW(TAG,"Could not start power-bank load; controller remains available");
         return;
     }
     if(xTaskCreatePinnedToCore(load_worker,"bank_load1",2048,(void *)(uintptr_t)1,
                               1,NULL,1)!=pdPASS) {
         vTaskDelete(first);
-        ESP_LOGW(TAG,"Could not start second load task; keyboard remains available");
+        ESP_LOGW(TAG,"Could not start second load task; controller remains available");
         return;
     }
     ESP_LOGI(TAG,"CPU-only keep-alive: 2 s load every 5 s, both cores at 240 MHz");

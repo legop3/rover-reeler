@@ -8,12 +8,13 @@ enum class Control(val label: String) {
 data class InputCode(val type: Int, val code: Int, val direction: Int) {
     init {
         require((type == 1 && code in 1..767 && direction == 1) ||
-            (type == 3 && code in 16..23 && direction in listOf(-1, 1)))
+            (type == 3 && code in 16..23 && direction in listOf(-1, 1)) ||
+            (type == 4 && code in 1..3 && direction == 1))
     }
-    fun label() = if (type == 1) "Button $code" else "Direction $code / $direction"
+    fun label() = if (type == 1 || type == 4) "Button $code" else "Direction $code / $direction"
 }
 data class Binding(val device: String, val name: String, val input: InputCode) {
-    init { require(device.matches(Regex("[0-9a-f]{16}")) && name.length in 1..255) }
+    init { require(BleProtocol.validId(device) && name.length in 1..255 && (BleProtocol.isNative(device)==(input.type==4))) }
     fun json() = JSONObject().put("device", device).put("name", name)
         .put("type", input.type).put("code", input.code).put("direction", input.direction)
     companion object {
@@ -22,7 +23,8 @@ data class Binding(val device: String, val name: String, val input: InputCode) {
     }
 }
 data class ControllerDevice(val id: String, val path: String, val name: String) {
-    fun json() = JSONObject().put("id", id).put("name", name)
+    val native get()=BleProtocol.isNative(id)
+    fun json() = JSONObject().put("id", id).put("name", name).put("transport",if(native)"BLE" else "HID")
 }
 
 /** Typed controller operations share the single privileged root session. */

@@ -34,8 +34,9 @@ Everything runs on the phone. No companion server, Key Mapper, Tasker, persisten
 
 ## Physical controls
 
-- Support Android/Linux-compatible input devices, including Bluetooth Classic and BLE HID keyboards/gamepads, USB keyboards/gamepads and other suitable input devices.
-- Use privileged input interception (e.g. Linux evdev) and an input-learning workflow. The owner learns three controls by pressing them, without editing files or entering keycodes.
+- Support Android/Linux-compatible input devices, including Bluetooth Classic and BLE HID keyboards/gamepads, USB keyboards/gamepads and other suitable input devices. Recommend the dedicated Reeler ESP32 controller, with one firmware target, built-in power-bank keep-alive, three GPIO inputs and two status LEDs. Remove the inherited HID firmware, not Android HID support.
+- Native BLE uses nonconnectable legacy 1M advertisements and filtered scanning, stable controller IDs, boot nonces, event sequences, bounded retries and duplicate suppression. No OS pairing, GATT connection or connection prerequisite. Receipt acknowledgments are best effort. Phone state is independently broadcast to registered controllers, with awake/asleep/maintenance/unavailable LED behavior. Refer to firmware/PROTOCOL.md for the wire contract.
+- Use a common physical controller inventory and learning workflow for native connectionless BLE and privileged Linux evdev input. Native BLE bypasses evdev; the owner learns three controls by pressing them, without editing files or entering keycodes. Preserve existing HID/USB configurations.
 - Support key/button events and suitable directional axes, device discovery, stable device identification across reconnects, and multiple assigned devices where needed.
 - Suppress mapped inputs so they do not generate unintended foreground application events. Preserve unrelated human input. Account for device-wide grabs and forwarding when selecting the implementation.
 - Debounce inputs; handle held buttons, concurrent presses and disconnects. Dispatch immediately on physical edges and worker completion, with at most one pending edge that expires after 180 ms during normal operation. Preserve the first wake request, and never interrupt a gesture or replay uncertain actions. One deliberate press produces at most one action, with no automatic engagement repeats.
@@ -171,7 +172,7 @@ The initial release is not complete until the following can be demonstrated:
 
 - Install and configure from one APK using the same web interface locally and remotely; grant root and learn three physical controls without editing files.
 - Cold boot into the chosen activity without human intervention on the target phone with no screen lock; recover from process/service restarts and preserve settings across upgrades.
-- Use the existing Bluetooth controller and representative other input devices; verify one action per press, held buttons, reconnects and unaffected human input.
+- Use the native controller and representative HID/USB devices; verify one action per press, held buttons, power interruptions without reconnecting, screen-off reception, LED state, duplicate suppression, multiple identities, stale packet rejection, and unaffected human input. Measure cold boot to first usable press and awake reception latency, and run continuous 24-hour hardware acceptance.
 - Sleep during continuous playback after physical inactivity and wake/act on the next press.
 - Navigate both media activities, switch between them and Photo Booth, recover from ordinary failures and stop at security challenges.
 - Enter maintenance through the floating onscreen button or web interface, use Android normally including integrated remote desktop, then resume without competing automation.

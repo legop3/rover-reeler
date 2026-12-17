@@ -1,383 +1,175 @@
-// Classic Bluetooth HID gamepad for the original ESP32.
-// HID setup follows Espressif's public-domain bt_hid_mouse_device example (ESP-IDF v5.4.2).
-#include <stdbool.h>
+// Dedicated connectionless Rover Reeler controller, original dual-core ESP32.
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include "driver/gpio.h"
-#include "esp_bt.h"
-#include "esp_bt_main.h"
-#include "esp_gap_bt_api.h"
-#include "esp_hidd_api.h"
+#include "driver/ledc.h"
 #include "esp_log.h"
-#include "esp_system.h"
-#include "esp_task_wdt.h"
+#include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "reconnect_policy.h"
-#include "status_led.h"
-#include "sdkconfig.h"
-
-#if !defined(CONFIG_BT_CLASSIC_MAX_RECONNECT_ON_COLLISION) || CONFIG_BT_CLASSIC_MAX_RECONNECT_ON_COLLISION < 10
-#error "Classic Bluetooth collision retry support is required (ESP-IDF v5.4.5 or newer)"
-#endif
-#ifdef SELECT_KEEPALIVE
+#include "freertos/queue.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/ble_gap.h"
+#include "controller_state.h"
 #include "keepalive.h"
-#endif
 
-#ifdef SELECT_KEYBOARD
-#define DEVICE_NAME "FreePBX Select Keyboard"
-#define REPORT_SIZE 8
-#define HID_SUBCLASS ESP_HID_CLASS_KBD
-#define HID_MINOR ESP_BT_COD_MINOR_PERIPHERAL_KEYBOARD
-#else
-#define DEVICE_NAME "FreePBX Select Gamepad"
-#define REPORT_SIZE 4
-#define HID_SUBCLASS ESP_HID_CLASS_GPD
-#define HID_MINOR ESP_BT_COD_MINOR_PERIPHERAL_GAMEPAD
-#endif
-#define STATUS_LED_GPIO GPIO_NUM_23
-#define CONNECT_TIMEOUT_MS 10000
-#define STARTUP_TIMEOUT_MS 60000
-#define DEBOUNCE_MS 30
-#define MIN_PRESS_MS 150
-#define MIN_NEUTRAL_MS 100
-static const char *TAG = "selector";
-static const gpio_num_t pins[] = {GPIO_NUM_25, GPIO_NUM_26, GPIO_NUM_27};
+static const char *TAG="reeler";
+static const gpio_num_t buttons[3]={GPIO_NUM_25,GPIO_NUM_26,GPIO_NUM_27};
+#define MCU_LED GPIO_NUM_23
+#define PHONE_LED GPIO_NUM_22
+static atomic_bool radio_ready=false;
+static uint8_t own_addr_type;
+static uint8_t device_id[6];
+static atomic_uint_least32_t boot_id;
+static QueueHandle_t status_queue;
+static QueueHandle_t ack_queue;
+static uint32_t ms(void){return (uint32_t)(esp_timer_get_time()/1000);}
 
-#ifdef SELECT_KEYBOARD
-// Standard eight-byte keyboard input report, without a report ID.
-// Modifier byte, reserved byte, six keyboard usages; one-byte LED output.
-static uint8_t descriptor[] = {
-    0x05,0x01, 0x09,0x06, 0xa1,0x01,
-    0x05,0x07, 0x19,0xe0, 0x29,0xe7, 0x15,0x00, 0x25,0x01,
-    0x75,0x01, 0x95,0x08, 0x81,0x02,
-    0x75,0x08, 0x95,0x01, 0x81,0x03,
-    0x05,0x08, 0x19,0x01, 0x29,0x05, 0x75,0x01, 0x95,0x05, 0x91,0x02,
-    0x75,0x03, 0x95,0x01, 0x91,0x03,
-    0x05,0x07, 0x19,0x00, 0x29,0x65, 0x15,0x00, 0x25,0x65,
-    0x75,0x08, 0x95,0x06, 0x81,0x00,
-    0xc0
-};
-#else
-// Three physical buttons, plus an actual HID hat switch and neutral X/Y axes.
-// Generic browser mappings use the three button bits; standard mappings use the hat.
-static uint8_t descriptor[] = {
-    0x05,0x01, 0x09,0x05, 0xa1,0x01, // Generic Desktop / Game Pad
-    0x05,0x09, 0x19,0x01, 0x29,0x03, 0x15,0x00, 0x25,0x01,
-    0x75,0x01, 0x95,0x03, 0x81,0x02,
-    0x75,0x05, 0x95,0x01, 0x81,0x03,
-    0x05,0x01, 0x09,0x39, 0x15,0x00, 0x25,0x07,
-    0x35,0x00, 0x46,0x3b,0x01, 0x65,0x14,
-    0x75,0x04, 0x95,0x01, 0x81,0x42, // hat, null state = 8
-    0x65,0x00, 0x35,0x00, 0x45,0x00,
-    0x75,0x04, 0x95,0x01, 0x81,0x03,
-    0x09,0x30, 0x09,0x31, 0x15,0x81, 0x25,0x7f,
-    0x75,0x08, 0x95,0x02, 0x81,0x02,
-    0xc0
-};
-#endif
-static esp_hidd_app_param_t app = {
-    .name = DEVICE_NAME, .description = "Three-button contact selector",
-    .provider = "FreePBX Select", .subclass = HID_SUBCLASS,
-    .desc_list = descriptor, .desc_list_len = sizeof(descriptor)
-};
-static esp_hidd_qos_param_t qos;
-typedef enum {STARTING, WAITING, CONNECTING, CONNECTED} link_state_t;
-static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-static link_state_t state = STARTING;
-static bool have_host;
-static esp_bd_addr_t host;
-static int64_t changed_at;
-static unsigned retry_delay_ms;
-static unsigned generation;
-static uint8_t reported;
-static int64_t now_ms(void) { return esp_timer_get_time()/1000; }
-
-// Called with lock held; duplicate callbacks must not postpone the next retry.
-static void set_state_locked(link_state_t next) {
-    if(state==next) return;
-    if(next==WAITING) {
-        retry_delay_ms = reconnect_delay(state==CONNECTING);
-    } else if(next==CONNECTED) {
-        retry_delay_ms=0;
+static int gap_event(struct ble_gap_event *event,void *arg){
+    (void)arg;
+    if(event->type==BLE_GAP_EVENT_DISC){
+        reeler_packet p;
+        if(reeler_parse_ad(event->disc.data,event->disc.length_data,&p)&&
+            (p.kind&0xf0)==REELER_STATUS&&!memcmp(p.id,device_id,6)&&p.boot==atomic_load(&boot_id)){
+            xQueueOverwrite(status_queue,&p);
+            if(p.kind&REELER_ACK)xQueueOverwrite(ack_queue,&p);
+        }
     }
-    state = next;
-    changed_at = now_ms();
-    generation++;
-    reported = 0;
+    return 0;
 }
-static void set_state(link_state_t next) {
-    portENTER_CRITICAL(&lock);
-    set_state_locked(next);
-    portEXIT_CRITICAL(&lock);
+static void on_reset(int reason){
+    ESP_LOGW(TAG,"NimBLE reset: %d",reason);
+    atomic_store(&radio_ready,false);
 }
-static void remember_host(const uint8_t *address) {
-    portENTER_CRITICAL(&lock);
-    memcpy(host,address,sizeof(host));
-    have_host = true;
-    portEXIT_CRITICAL(&lock);
-}
-static void scan_waiting(void) {
-    portENTER_CRITICAL(&lock);
-    bool paired = have_host;
-    bool waiting = state==WAITING;
-    portEXIT_CRITICAL(&lock);
-    if(!waiting) return;
-    // Do not advertise for new pairings when a saved computer is known.
-    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE,
-        paired ? ESP_BT_NON_DISCOVERABLE : ESP_BT_GENERAL_DISCOVERABLE);
-}
-static void disconnected(void) {
-    set_state(WAITING);
-    scan_waiting();
-}
-// A rejected API call must not undo an asynchronous connection that has
-// already completed, or count the same failure twice.
-static void connect_request_failed(unsigned attempt_generation) {
-    portENTER_CRITICAL(&lock);
-    bool current=state==CONNECTING && generation==attempt_generation;
-    if(current) set_state_locked(WAITING);
-    portEXIT_CRITICAL(&lock);
-    if(current) scan_waiting();
-}
-static void make_report(uint8_t mask, uint8_t out[REPORT_SIZE]) {
-#ifdef SELECT_KEYBOARD
-    memset(out,0,REPORT_SIZE);
-    // A/B/C (USB HID usages 0x04/05/06), usable as accessibility switches.
-    out[2] = mask==1 ? 0x04 : mask==2 ? 0x05 : mask==4 ? 0x06 : 0;
-#else
-    out[0] = mask;
-    out[1] = mask==1 ? 6 : mask==2 ? 0 : mask==4 ? 2 : 8;
-    out[2] = out[3] = 0;
-#endif
-}
-static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *p) {
-    switch(event) {
-    case ESP_BT_GAP_CFM_REQ_EVT:
-        esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda,true);
-        break;
-    case ESP_BT_GAP_PIN_REQ_EVT: {
-        esp_bt_pin_code_t pin = {'1','2','3','4'};
-        esp_bt_gap_pin_reply(p->pin_req.bda,!p->pin_req.min_16_digit,4,pin);
-        break;
+static void on_sync(void){
+    int rc=ble_hs_id_infer_auto(0,&own_addr_type);
+    if(rc){ESP_LOGE(TAG,"BLE identity unavailable: %d",rc);return;}
+    if(!atomic_load(&boot_id)){
+        uint32_t nonce=esp_random();atomic_store(&boot_id,nonce?nonce:1);
     }
-    case ESP_BT_GAP_AUTH_CMPL_EVT:
-        ESP_LOGI(TAG,"Authentication status: %d",p->auth_cmpl.stat);
-        break;
-    default: break;
-    }
+    atomic_store(&radio_ready,true);
+    ESP_LOGI(TAG,"BLE radio ready");
 }
-static void hid_cb(esp_hidd_cb_event_t event, esp_hidd_cb_param_t *p) {
-    switch(event) {
-    case ESP_HIDD_INIT_EVT:
-        if(p->init.status != ESP_HIDD_SUCCESS) esp_restart();
-        ESP_ERROR_CHECK(esp_bt_hid_device_register_app(&app,&qos,&qos));
-        break;
-    case ESP_HIDD_REGISTER_APP_EVT: {
-        if(p->register_app.status != ESP_HIDD_SUCCESS) esp_restart();
-        if(p->register_app.in_use) remember_host(p->register_app.bd_addr);
-        else if(esp_bt_gap_get_bond_device_num()==1) {
-            // The stack stores link keys and virtual cable information in NVS.
-            esp_bd_addr_t saved[1]; int count=1;
-            if(esp_bt_gap_get_bond_device_list(&count,saved)==ESP_OK && count==1)
-                remember_host(saved[0]);
-        }
-        disconnected();
-        ESP_LOGI(TAG,"HID ready");
-        break;
-    }
-    case ESP_HIDD_OPEN_EVT:
-        if(p->open.status != ESP_HIDD_SUCCESS) {
-            ESP_LOGW(TAG,"HID open failed: status=%d conn_status=%d",p->open.status,p->open.conn_status);
-            disconnected(); break;
-        }
-        if(p->open.conn_status == ESP_HIDD_CONN_STATE_CONNECTED) {
-            remember_host(p->open.bd_addr);
-            set_state(CONNECTED);
-            esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE);
-            ESP_LOGI(TAG,"Connected");
-        } else if(p->open.conn_status == ESP_HIDD_CONN_STATE_CONNECTING) {
-            set_state(CONNECTING);
-        } else if(p->open.conn_status == ESP_HIDD_CONN_STATE_DISCONNECTED) {
-            disconnected();
-        }
-        break;
-    case ESP_HIDD_CLOSE_EVT:
-        if(p->close.conn_status == ESP_HIDD_CONN_STATE_DISCONNECTED ||
-           p->close.status != ESP_HIDD_SUCCESS) {
-            ESP_LOGI(TAG,"Disconnected; retry enabled");
-            disconnected();
-        }
-        break;
-    case ESP_HIDD_VC_UNPLUG_EVT:
-        if(p->vc_unplug.status == ESP_HIDD_SUCCESS) {
-            portENTER_CRITICAL(&lock);
-            have_host=false;
-            memset(host,0,sizeof(host));
-            portEXIT_CRITICAL(&lock);
-            disconnected();
-        }
-        break;
-    case ESP_HIDD_GET_REPORT_EVT: {
-#ifdef SELECT_KEYBOARD
-        if(p->get_report.report_type==ESP_HIDD_REPORT_TYPE_OUTPUT && p->get_report.report_id==0) {
-            uint8_t leds=0;
-            esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_OUTPUT,0,1,&leds);
-            break;
-        }
-#endif
-        if(p->get_report.report_type != ESP_HIDD_REPORT_TYPE_INPUT ||
-           p->get_report.report_id != 0) {
-            esp_bt_hid_device_report_error(ESP_HID_PAR_HANDSHAKE_RSP_ERR_INVALID_REP_ID);
-            break;
-        }
-        uint8_t value, data[REPORT_SIZE];
-        portENTER_CRITICAL(&lock);
-        value=reported;
-        portEXIT_CRITICAL(&lock);
-        make_report(value,data);
-        esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INPUT,0,sizeof(data),data);
-        break;
-    }
-    #ifdef SELECT_KEYBOARD
-    case ESP_HIDD_SET_REPORT_EVT:
-        // No physical LEDs; acknowledge the host keyboard LED report.
-        esp_bt_hid_device_report_error(p->set_report.report_type==ESP_HIDD_REPORT_TYPE_OUTPUT &&
-            p->set_report.report_id==0 && p->set_report.len==1 ?
-            ESP_HID_PAR_HANDSHAKE_RSP_SUCCESS : ESP_HID_PAR_HANDSHAKE_RSP_ERR_INVALID_PARAM);
-        break;
-#endif
-    case ESP_HIDD_SEND_REPORT_EVT:
-        // Retry the current state if the Bluetooth stack could not send it.
-        if(p->send_report.status != ESP_HIDD_SUCCESS) {
-            portENTER_CRITICAL(&lock);
-            generation++;
-            portEXIT_CRITICAL(&lock);
-        }
-        break;
-    default: break;
-    }
+static void host_task(void *arg){
+    (void)arg;nimble_port_run();nimble_port_freertos_deinit();
 }
-static uint8_t read_buttons(void) {
-    uint8_t result=0;
-    for(unsigned i=0;i<3;i++) if(!gpio_get_level(pins[i])) result|=1u<<i;
-    return result;
+static bool start_scan(void){
+    if(ble_gap_disc_active())return true;
+    struct ble_gap_disc_params p={0};
+    p.passive=1;p.filter_duplicates=0;p.itvl=64;p.window=32;
+    int rc=ble_gap_disc(own_addr_type,BLE_HS_FOREVER,&p,gap_event,NULL);
+    if(rc){ESP_LOGW(TAG,"Scan start failed: %d",rc);return false;}
+    return true;
 }
-static void controller_task(void *arg) {
-    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
-    uint8_t candidate=0, stable=0, sent=0xff;
-    int64_t candidate_at=now_ms(), sent_at=0;
-    unsigned seen_generation=0;
-    bool armed=false;
-    link_state_t previous=STARTING;
-    for(;;) {
-        ESP_ERROR_CHECK(esp_task_wdt_reset());
-        int64_t now=now_ms();
-        uint8_t raw=read_buttons();
-        if(raw!=candidate) { candidate=raw; candidate_at=now; }
-        if(now-candidate_at>=DEBOUNCE_MS) stable=candidate;
-
-        link_state_t link;
-        unsigned gen;
-        int64_t since;
-        bool attempt=false;
-        unsigned attempt_generation=0;
-        unsigned attempt_delay_ms=0;
-        esp_bd_addr_t target;
-        portENTER_CRITICAL(&lock);
-        link=state; since=now-changed_at; gen=generation;
-        if(link==WAITING && have_host && since>=retry_delay_ms) {
-            memcpy(target,host,sizeof(target));
-            attempt_delay_ms=retry_delay_ms;
-            set_state_locked(CONNECTING);
-            attempt_generation=generation;
-            attempt=true;
+static bool advertise(const reeler_packet *p){
+    uint8_t data[REELER_ADV_SIZE];reeler_advertisement(data,p);
+    // Run from controller task, not a GAP callback. Stop before replacing
+    // legacy payload, without stopping the simultaneous passive scanner.
+    if(ble_gap_adv_active()&&ble_gap_adv_stop()!=0)return false;
+    int rc=ble_gap_adv_set_data(data,sizeof(data));
+    if(rc){ESP_LOGW(TAG,"Advertising data failed: %d",rc);return false;}
+    struct ble_gap_adv_params params={0};
+    params.conn_mode=BLE_GAP_CONN_MODE_NON;params.disc_mode=BLE_GAP_DISC_MODE_NON;
+    params.itvl_min=160;params.itvl_max=160; // 100 ms legacy nonconnectable
+    rc=ble_gap_adv_start(own_addr_type,NULL,BLE_HS_FOREVER,&params,gap_event,NULL);
+    if(rc){ESP_LOGW(TAG,"Advertising start failed: %d",rc);return false;}
+    return true;
+}
+static void led_init(void){
+    ledc_timer_config_t timer={.speed_mode=LEDC_LOW_SPEED_MODE,.duty_resolution=LEDC_TIMER_10_BIT,
+        .timer_num=LEDC_TIMER_0,.freq_hz=1000,.clk_cfg=LEDC_AUTO_CLK};
+    ESP_ERROR_CHECK(ledc_timer_config(&timer));
+    ledc_channel_config_t c={.gpio_num=MCU_LED,.speed_mode=LEDC_LOW_SPEED_MODE,.channel=LEDC_CHANNEL_0,
+        .timer_sel=LEDC_TIMER_0,.duty=0,.hpoint=0};
+    ESP_ERROR_CHECK(ledc_channel_config(&c));
+    c.gpio_num=PHONE_LED;c.channel=LEDC_CHANNEL_1;ESP_ERROR_CHECK(ledc_channel_config(&c));
+}
+static void led(ledc_channel_t ch,uint16_t duty){
+    ledc_set_duty(LEDC_LOW_SPEED_MODE,ch,duty);ledc_update_duty(LEDC_LOW_SPEED_MODE,ch);
+}
+static void controller_task(void *arg){
+    (void)arg;
+    button_state keys[3]={0};event_state event={0};phone_state phone={0};
+    reeler_packet previous={0};bool have_adv=false,was_ready=false;
+    uint32_t ready_at=0,next_scan=0,next_adv=0,flash_until=0,radio_since=0;
+    bool inputs_ready=false;
+    for(;;){
+        uint32_t now=ms();
+        bool synced=atomic_load(&radio_ready);
+        if(!synced){
+            have_adv=false;was_ready=false;inputs_ready=false;phone.seen=false;event.active=false;
+            led(LEDC_CHANNEL_0,now%400<200?1023:0);led(LEDC_CHANNEL_1,0);
+            vTaskDelay(pdMS_TO_TICKS(10));continue;
         }
-        portEXIT_CRITICAL(&lock);
-
-        // Reflect HID readiness, not pairing or the CPU keep-alive activity.
-        gpio_set_level(STATUS_LED_GPIO,status_led_level(link==CONNECTED,now));
-
-        if(attempt) {
-            ESP_LOGI(TAG,"Reconnecting to saved host (retry delay %u ms)",attempt_delay_ms);
-            if(esp_bt_hid_device_connect(target)!=ESP_OK)
-                connect_request_failed(attempt_generation);
-        } else if((link==CONNECTING && since>CONNECT_TIMEOUT_MS) ||
-                  (link==STARTING && since>STARTUP_TIMEOUT_MS)) {
-            ESP_LOGW(TAG,"Bluetooth %s timed out after %lld ms; restarting",
-                     link==CONNECTING?"connection":"startup",(long long)since);
-            esp_restart();
+        if(!was_ready){
+            // A held contact during boot or radio reset cannot create an edge.
+            for(unsigned i=0;i<3;i++)button_init(&keys[i],gpio_get_level(buttons[i])==0,now);
+            was_ready=true;ready_at=now;radio_since=now;next_scan=now;next_adv=now;
         }
-
-        if(link!=CONNECTED) {
-            armed=false; sent=0xff;
-        } else {
-            if(previous!=CONNECTED) { armed=false; sent=0xff; }
-            if(gen!=seen_generation) sent=0xff;
-            // Do not place a call from a button held through reconnection.
-            if(!stable && !raw) armed=true;
-            uint8_t desired=armed && (stable==1 || stable==2 || stable==4) ? stable : 0;
-            if(sent!=0xff && desired!=sent) {
-                // A neutral report between directions; give browser polling time.
-                if(sent && now-sent_at<MIN_PRESS_MS) desired=sent;
-                else if(sent && desired) desired=0;
-                else if(!sent && now-sent_at<MIN_NEUTRAL_MS) desired=0;
+        if((int32_t)(now-next_scan)>=0){
+            start_scan();next_scan=now+1000;
+        }
+        reeler_packet p;
+        if(xQueueReceive(status_queue,&p,0)==pdPASS&&p.boot==atomic_load(&boot_id))
+            phone_observe(&phone,p.kind,p.seq,now);
+        if(xQueueReceive(ack_queue,&p,0)==pdPASS&&p.boot==atomic_load(&boot_id))
+            event_ack(&event,p.seq);
+        // Exactly one current burst, never a queue. A newer deliberate edge
+        // supersedes an older unacknowledged one; no action after a long outage.
+        for(unsigned i=0;inputs_ready&&i<3;i++){
+            if(button_poll(&keys[i],gpio_get_level(buttons[i])==0,now)){
+                event_press(&event,(uint8_t)(i+1),now);flash_until=now+80;next_adv=now;
             }
-            if(sent==0xff || desired!=sent) {
-                uint8_t data[REPORT_SIZE]; make_report(desired,data);
-                if(esp_bt_hid_device_send_report(ESP_HIDD_REPORT_TYPE_INTRDATA,0,sizeof(data),data)==ESP_OK) {
-                    sent=desired; sent_at=now;
-#ifdef SELECT_KEYBOARD
-                    // One key pulse per physical press, even if held indefinitely.
-                    if(desired) armed=false;
-#endif
-                    portENTER_CRITICAL(&lock);
-                    if(state==CONNECTED) reported=desired;
-                    portEXIT_CRITICAL(&lock);
+        }
+        reeler_packet out={.kind=REELER_HEARTBEAT,.boot=atomic_load(&boot_id),.seq=event.seq};
+        memcpy(out.id,device_id,6);
+        if(event_live(&event,now))out.kind=(uint8_t)(REELER_HEARTBEAT+event.button);
+        else {
+            // Multiplex diagnostics only during idle, not at the expense of input.
+            uint32_t phase=(now-ready_at)%5000;
+            if(phase>=3500&&phase<4000){out.kind=REELER_BUILD_INFO;out.seq=REELER_BUILD;}
+            else if(phase>=4000&&phase<4500){out.kind=REELER_UPTIME;out.seq=(uint16_t)(esp_timer_get_time()/60000000LL);}
+        }
+        bool changed=!have_adv||out.kind!=previous.kind||out.seq!=previous.seq||out.boot!=previous.boot;
+        if((changed||!ble_gap_adv_active())&&(int32_t)(now-next_adv)>=0){
+            have_adv=advertise(&out);
+            if(have_adv){
+                previous=out;next_adv=now;
+                if(!inputs_ready){
+                    for(unsigned i=0;i<3;i++)button_init(&keys[i],gpio_get_level(buttons[i])==0,now);
+                    inputs_ready=true;
                 }
             }
+            else next_adv=now+50;
         }
-        previous=link; seen_generation=gen;
+        // LED 1 means radio usable; double flash if it remains unavailable.
+        bool usable=have_adv;
+        uint16_t duty=usable?((int32_t)(flash_until-now)>0?180:1023):
+            ((now-radio_since>2000)?((now%1000<100||(now%1000>=200&&now%1000<300))?1023:0):(now%400<200?1023:0));
+        led(LEDC_CHANNEL_0,duty);
+        led(LEDC_CHANNEL_1,phone_duty(&phone,now));
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
-void app_main(void) {
-    esp_err_t err=nvs_flash_init();
-    // Do not silently erase pairing information on NVS errors.
-    ESP_ERROR_CHECK(err);
-    gpio_config_t io={.pin_bit_mask=(1ULL<<25)|(1ULL<<26)|(1ULL<<27),
-        .mode=GPIO_MODE_INPUT,.pull_up_en=GPIO_PULLUP_ENABLE,
-        .pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};
-    ESP_ERROR_CHECK(gpio_config(&io));
-    gpio_config_t led={.pin_bit_mask=(1ULL<<STATUS_LED_GPIO),
-        .mode=GPIO_MODE_OUTPUT,.pull_up_en=GPIO_PULLUP_DISABLE,
-        .pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};
-    ESP_ERROR_CHECK(gpio_config(&led));
-    ESP_ERROR_CHECK(gpio_set_level(STATUS_LED_GPIO,1));
-    ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_BLE));
-    esp_bt_controller_config_t cfg=BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_bt_controller_init(&cfg));
-    ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT));
-    esp_bluedroid_config_t blue=BT_BLUEDROID_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_bluedroid_init_with_cfg(&blue));
-    ESP_ERROR_CHECK(esp_bluedroid_enable());
-    ESP_ERROR_CHECK(esp_bt_gap_register_callback(gap_cb));
-    ESP_ERROR_CHECK(esp_bt_gap_set_device_name(DEVICE_NAME));
-    esp_bt_cod_t cod={0};
-    cod.major=ESP_BT_COD_MAJOR_DEV_PERIPHERAL;
-    cod.minor=HID_MINOR;
-    ESP_ERROR_CHECK(esp_bt_gap_set_cod(cod,ESP_BT_SET_COD_MAJOR_MINOR));
-    esp_bt_io_cap_t cap=ESP_BT_IO_CAP_NONE;
-    ESP_ERROR_CHECK(esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE,&cap,sizeof(cap)));
-    esp_bt_pin_code_t pin={0};
-    ESP_ERROR_CHECK(esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE,0,pin));
-    ESP_ERROR_CHECK(esp_bt_hid_device_register_callback(hid_cb));
-    changed_at=now_ms();
-    ESP_ERROR_CHECK(esp_bt_hid_device_init());
-    if(xTaskCreate(controller_task,"controller",4096,NULL,5,NULL)!=pdPASS) esp_restart();
-#ifdef SELECT_KEEPALIVE
+void app_main(void){
+    led_init();
+    gpio_config_t input={.pin_bit_mask=(1ULL<<25)|(1ULL<<26)|(1ULL<<27),.mode=GPIO_MODE_INPUT,
+        .pull_up_en=GPIO_PULLUP_ENABLE,.pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};
+    ESP_ERROR_CHECK(gpio_config(&input));
+    ESP_ERROR_CHECK(esp_read_mac(device_id,ESP_MAC_BT));
+    status_queue=xQueueCreate(1,sizeof(reeler_packet));ack_queue=xQueueCreate(1,sizeof(reeler_packet));
+    configASSERT(status_queue&&ack_queue);
+    configASSERT(xTaskCreate(controller_task,"reeler_input",4096,NULL,5,NULL)==pdPASS);
+    // No bonds, GATT service, Wi-Fi, or Classic Bluetooth stack.
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(nimble_port_init());
+    ble_hs_cfg.reset_cb=on_reset;ble_hs_cfg.sync_cb=on_sync;
+    nimble_port_freertos_init(host_task);
     keepalive_start();
-#endif
 }
