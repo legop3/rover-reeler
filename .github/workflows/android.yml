@@ -80,6 +80,7 @@ jobs:
       - name: Verify bundled UI inside APK
         run: |
           for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | grep -F "versionCode='$(($GITHUB_RUN_NUMBER + 1000))'"
             unzip -l "$apk" | grep -F 'assets/web/index.html'
             unzip -l "$apk" | grep -F 'assets/web/app.js'
             unzip -l "$apk" | grep -F 'assets/web/style.css'

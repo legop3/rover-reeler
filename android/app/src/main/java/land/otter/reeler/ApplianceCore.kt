@@ -211,6 +211,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     }
     private fun publish() {
         snapshot = JSONObject().apply {
+            put("build",JSONObject().put("versionName",BuildConfig.VERSION_NAME).put("versionCode",BuildConfig.VERSION_CODE).put("revision",BuildConfig.REVISION))
             put("config", config.json())
             put("configError", configError ?: JSONObject.NULL)
             put("root", rootOk); put("rootStatus", rootStatus)

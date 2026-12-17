@@ -9,18 +9,21 @@ import java.util.concurrent.TimeUnit
 
 class PhotoBoothTest {
     private fun profile(sharing:Boolean=false)=ActivityProfile("photo","Photo Booth","",kind=ActivityKind.PHOTO_BOOTH,
-        photo=PhotoSettings(sharing=sharing,apiKey=if(sharing)"testKey" else ""))
+        photo=PhotoSettings(sharing=sharing))
     @Test fun nativeAndLegacyProfilesRoundTripWithoutReconfiguration(){
         val external=ActivityProfile("arcade","Arcade","org.example.arcade",buttons=mapOf(Control.NEXT to listOf(ActionStep(StepKind.TAP))))
         val old=external.json().apply { remove("kind");remove("photo") }
         assertEquals(external,ActivityProfile.parse(old))
-        val native=profile(true).copy(photo=PhotoSettings(camera="back",effects=listOf(PhotoEffect.SEPIA),countdown=5,sharing=true,apiKey="key"))
+        val native=profile(true).copy(photo=PhotoSettings(camera="back",effects=listOf(PhotoEffect.SEPIA),countdown=5,sharing=true,provider="imgbb",apiKey="key"))
         val config=Config(profiles=listOf(external,native),activity="photo",armed=true)
         assertEquals(config,Config.parse(config.json()))
         assertTrue(ChatPresentation.controls(native).contains("Front right: Take photo"))
         assertFails { native.copy(packageId="org.example.other") }
         assertFails { PhotoSettings(effects=emptyList()) }
-        assertFails { PhotoSettings(sharing=true) }
+        assertFails { PhotoSettings(sharing=true,provider="imgbb") }
+        assertEquals("catbox",PhotoSettings(sharing=true).provider)
+        assertEquals("catbox",PhotoSettings.parse(JSONObject().put("provider","imgbb")).provider)
+        assertEquals("imgbb",PhotoSettings.parse(JSONObject().put("provider","imgbb").put("apiKey","oldkey").put("sharing",true)).provider)
     }
     private fun assertFails(f:()->Unit){try{f();fail("Invalid operation accepted")}catch(_:IllegalArgumentException){}}
     @Test fun effectsAreDeterministicAndDoNotAlterInput(){

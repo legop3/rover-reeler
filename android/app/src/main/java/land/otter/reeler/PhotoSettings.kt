@@ -16,7 +16,7 @@ data class PhotoSettings(
     val branding:String="",
     val shutter:Boolean=true,
     val sharing:Boolean=false,
-    val provider:String="imgbb",
+    val provider:String="catbox",
     val apiKey:String="",
     val expiration:Int=86400
 ) {
@@ -26,9 +26,9 @@ data class PhotoSettings(
         require(countdown in 0..10) { "Countdown must be 0 to 10 seconds" }
         require(quality in 50..100) { "JPEG quality must be 50 to 100" }
         require(branding.length<=60 && branding.none(Char::isISOControl)) { "Invalid photo branding" }
-        require(provider=="imgbb") { "Unsupported photo hosting provider" }
+        require(provider in setOf("catbox","imgbb")) { "Unsupported photo hosting provider" }
         require(apiKey.length<=128 && apiKey.all { it.isLetterOrDigit() || it=='-' || it=='_' }) { "Invalid hosting API key" }
-        require(!sharing || apiKey.isNotBlank()) { "Enter a hosting API key before enabling sharing" }
+        require(!sharing || provider!="imgbb" || apiKey.isNotBlank()) { "Enter a hosting API key before enabling sharing" }
         require(expiration==0 || expiration in 60..15552000) { "Image expiration must be permanent or 60 to 15552000 seconds" }
     }
     fun json()=JSONObject().put("camera",camera).put("effects",JSONArray(effects.map { it.name }))
@@ -38,11 +38,13 @@ data class PhotoSettings(
         fun parse(j:JSONObject?):PhotoSettings {
             if(j==null)return PhotoSettings()
             val raw=j.optJSONArray("effects")
+            val key=j.optString("apiKey")
+            val provider=j.optString("provider","catbox").let { if(it=="imgbb"&&key.isBlank())"catbox" else it }
             return PhotoSettings(j.optString("camera","front"),
                 if(raw==null)PhotoEffect.entries.toList() else (0 until raw.length()).map { PhotoEffect.valueOf(raw.getString(it)) },
                 j.optInt("countdown",3),j.optInt("quality",85),j.optString("branding"),
-                j.optBoolean("shutter",true),j.optBoolean("sharing",false),j.optString("provider","imgbb"),
-                j.optString("apiKey"),j.optInt("expiration",86400))
+                j.optBoolean("shutter",true),j.optBoolean("sharing",false),provider,
+                key,j.optInt("expiration",86400))
         }
     }
 }

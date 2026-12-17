@@ -16,6 +16,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     addresses: ['192.168.0.20'], devices: [{ name: 'Test keyboard', descriptor: 'abc', external: true }],
     events: [{ time: 1000, message: 'Root access granted' }], configError: null,
     photos:{items:[],bytes:0,maxBytes:134217728,maxPhotos:100,canCapture:true},
+    build:{versionName:'0.5.0-dev.31',versionCode:1031,revision:'test-revision'},
     station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
       accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:false},
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
@@ -112,7 +113,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         if(data.operation==='saveProfile'&&data.profile.kind==='PHOTO_BOOTH'){
           assert.equal(data.profile.id,'photo');assert.equal(data.profile.enabled,true);
           assert.equal(data.profile.packageId,'');assert.deepEqual(data.profile.buttons,{});
-          assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.sharing,false);
+          assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.sharing,true);assert.equal(data.profile.photo.provider,'catbox');assert.equal(data.profile.photo.apiKey,'');
           booths++;state.station.available.push({...data.profile,installed:true,available:false,unavailableReason:'Open Photo Booth for setup to grant camera access'});
         } else if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
@@ -152,6 +153,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     assert.equal(await page.evaluate(() => !!window.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42C00A"')), true,
       'The integration browser must support the H.264 Constrained Baseline fixture');
     await page.getByText('78% · Charging', { exact: true }).waitFor();
+    await page.getByText('Version code 1031 · test-revision',{exact:true}).waitFor();
     assert.ok(await page.locator('section.panel-section').count() >= 3, 'Upstream CardFrame rendered');
     const background = await page.locator('section.panel-section').first().evaluate(node => getComputedStyle(node).backgroundColor);
     assert.notEqual(background, 'rgba(0, 0, 0, 0)', 'Upstream card style loaded');
@@ -222,6 +224,9 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('Chat: reeler arcade',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Add Photo Booth',exact:true}).click();
     await page.getByLabel('Countdown (seconds)',{exact:true}).fill('4');
+    await page.getByLabel('Upload captured photos and post them in MRR chat').check();
+    assert.equal(await page.getByLabel('Hosting provider').inputValue(),'catbox');
+    assert.equal(await page.getByLabel('ImgBB API key').count(),0);
     await page.getByRole('button',{name:'Save activity',exact:true}).click();
     await page.getByText('Chat: reeler photo',{exact:true}).waitFor();
     assert.equal(booths,1);

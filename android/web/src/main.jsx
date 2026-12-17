@@ -163,7 +163,7 @@ function Controller({ s, operate, busy, online }) {
 }
 const controls = [['startup','Startup navigation'],['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
 const photoEffects=[['NORMAL','Normal'],['MONO','Black and white'],['SEPIA','Sepia'],['FISHEYE','Fisheye'],['PIXEL','Pixelated'],['THERMAL','Thermal'],['CARTOON','Cartoon'],['FRAME','Party frame']];
-const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,sharing:false,provider:'imgbb',apiKey:'',expiration:86400});
+const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,sharing:false,provider:'catbox',apiKey:'',expiration:86400});
 const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,kind:'EXTERNAL',photo:newPhoto(),readyTarget:'',startup:[],buttons:{},sounds:{}});
 const delayStep = duration => ({kind:'WAIT',duration});
 const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:300});
@@ -403,13 +403,15 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
       <Check label="Upload captured photos and post them in MRR chat" checked={value.sharing} onChange={v=>edit('sharing',v)}/>
       <Muted>Only photos taken by a physical capture press are saved or uploaded. Uploaded photos are publicly accessible by link. Every captured photo is also retained locally until you delete it.</Muted>
       {value.sharing&&<>
-        <Field label="Hosting provider"><select className="field-input px-2 py-2" value={value.provider} onChange={e=>edit('provider',e.target.value)}><option value="imgbb">ImgBB</option></select></Field>
+        <Field label="Hosting provider"><select className="field-input px-2 py-2" value={value.provider} onChange={e=>edit('provider',e.target.value)}><option value="catbox">Catbox (no account required)</option><option value="imgbb">ImgBB</option></select></Field>
+        {value.provider==="catbox"?<Muted>Anonymous Catbox uploads have no configurable expiration and cannot be routinely deleted remotely. Only use for non-commercial sharing of photos you have permission to publish.</Muted>:<>
         <p className="text-sm">Get an API key from <a href="https://api.imgbb.com/" target="_blank" rel="noreferrer">api.imgbb.com</a>.</p>
         <Field label="ImgBB API key"><Input type="password" autoComplete="off" maxLength={128} value={value.apiKey} onChange={v=>edit('apiKey',v)}/></Field>
         <Field label="Hosted image lifetime"><select className="field-input px-2 py-2" value={value.expiration} onChange={e=>edit('expiration',Number(e.target.value))}>
           {[[3600,'1 hour'],[86400,'1 day'],[604800,'7 days'],[2592000,'30 days'],[15552000,'180 days'],[0,'No automatic expiry']].map(([v,label])=><option key={v} value={v}>{label}</option>)}
         </select></Field>
         {!value.apiKey&&<Muted>Enter an API key before saving with sharing enabled.</Muted>}
+        </>}
       </>}
     </Card>
   </>;
@@ -563,7 +565,7 @@ function Activities({s, operate, busy, online}) {
           <Check label="Enable for rover use and MRR chat" checked={profile.enabled} onChange={v=>change('enabled',v&&!!recorded)}/>
           {!recorded&&<Muted>Teach at least one physical button before enabling this activity.</Muted>}
           <div className="flex gap-2">
-            <Button type="submit" disabled={!canEdit||(!native&&!profile.packageId)||!profile.id||!profile.title||(native&&profile.photo.sharing&&!profile.photo.apiKey)}>Save activity</Button>
+            <Button type="submit" disabled={!canEdit||(!native&&!profile.packageId)||!profile.id||!profile.title||(native&&profile.photo.sharing&&profile.photo.provider==="imgbb"&&!profile.photo.apiKey)}>Save activity</Button>
             <Button disabled={phoneBusy||!!testing} onClick={()=>{setProfile(null);setEditing(null);setTeaching('');}}>Cancel</Button>
           </div>
         </Card>
@@ -687,7 +689,7 @@ function App() {
             className={(p === page ? 'button-dark' : 'surface') + ' px-3 py-2 text-sm'} onClick={() => setPage(p)}>{p}{p === 'Settings' && dirty ? ' *' : ''}</button>)}
         </nav>
       </CardFrame>
-      <Card title="Development build"><p className="text-amber-300 text-sm">Controller and activity operation need verification on actual hardware. Photo Booth is not available yet.</p></Card>
+      <Card title="Installed build" meta={s?.build?.versionName||"Checking…"}><Muted>{s?.build?`Version code ${s.build.versionCode} · ${s.build.revision}`:"The installed service has not reported its build yet."}</Muted><a className="text-sm" href="https://github.com/legop3/rover-reeler/releases/latest" target="_blank" rel="noreferrer">Latest APK release</a></Card>
       {error && <Card title="Connection error"><p role="alert" className="text-red-300 text-sm">{error}</p></Card>}
       {notice && <Card title="Configuration"><p role="status" className="text-sm">{notice}</p></Card>}
       {page === 'Overview' && <Overview s={s} rootCheck={rootCheck} checking={checking || !online} operate={operate} busy={busy} online={online} />}

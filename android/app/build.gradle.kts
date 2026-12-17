@@ -46,7 +46,12 @@ val buildInput by tasks.registering(Exec::class) {
     }
 }
 
+val releaseSequence = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
+val releaseRevision = providers.environmentVariable("GITHUB_SHA").orNull?.takeIf { it.matches(Regex("[a-f0-9]{40}")) } ?: "local"
+val apkVersionCode = releaseSequence?.let { 1000 + it } ?: 5
+
 android {
+    buildFeatures.buildConfig = true
     ndkVersion = inputNdkVersion
     sourceSets.getByName("main").jniLibs.srcDir(nativeInput)
     packaging.jniLibs.useLegacyPackaging = true
@@ -58,8 +63,9 @@ android {
         applicationId = "land.otter.reeler"
         minSdk = 28
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0-dev"
+        versionCode = apkVersionCode
+        versionName = "0.5.0-dev."+ (releaseSequence?.toString() ?: "local")
+        buildConfigField("String", "REVISION", "\"$releaseRevision\"")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

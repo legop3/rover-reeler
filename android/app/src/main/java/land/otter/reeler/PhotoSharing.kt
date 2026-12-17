@@ -12,37 +12,69 @@ internal interface PhotoHost {
     fun upload(file:File,settings:PhotoSettings):String
 }
 
-/** Provider contract lives outside the camera and activity runtime. */
-internal class ImgBBHost:PhotoHost {
-    override fun upload(file:File,settings:PhotoSettings):String {
+/** Shared bounded multipart transport. The provider chooses the endpoint,
+ * fields and response parser. No implicit redirect or cross-provider retry. */
+internal class MultipartPhotoUpload(private val endpoint:URL) {
+    fun upload(file:File,fields:Map<String,String>,fileField:String):String {
         check(file.isFile && file.length() in 1..PhotoLibrary.MAX_IMAGE_BYTES){"Local image unavailable"}
         val boundary="reeler"+UUID.randomUUID().toString().replace("-","")
-        fun field(name:String,value:String)="--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
-        val prefix=(field("key",settings.apiKey)+(if(settings.expiration>0)field("expiration",settings.expiration.toString())else "")+
-            "--$boundary\r\nContent-Disposition: form-data; name=\"image\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").toByteArray(Charsets.UTF_8)
+        val prefix=(fields.entries.joinToString(""){(name,value)->
+            "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
+        }+"--$boundary\r\nContent-Disposition: form-data; name=\"$fileField\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").toByteArray(Charsets.UTF_8)
         val suffix="\r\n--$boundary--\r\n".toByteArray(Charsets.US_ASCII)
-        val connection=URL("https://api.imgbb.com/1/upload").openConnection() as HttpURLConnection
+        val connection=endpoint.openConnection() as HttpURLConnection
         try {
             connection.requestMethod="POST";connection.doOutput=true;connection.instanceFollowRedirects=false
             connection.connectTimeout=10000;connection.readTimeout=20000
             connection.setRequestProperty("Content-Type","multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("User-Agent","RoverReeler/PhotoBooth")
             connection.setFixedLengthStreamingMode(prefix.size.toLong()+file.length()+suffix.size)
             connection.outputStream.use { out->out.write(prefix);file.inputStream().use { it.copyTo(out) };out.write(suffix) }
             val code=connection.responseCode
-            if(code !in 200..299)throw IllegalStateException("Image host rejected upload (HTTP $code)")
-            val result=connection.inputStream.use { input->
+            if(code !in 200..299)throw PhotoUploadRejected("Image host returned HTTP $code",code in 400..499 && code!=408)
+            return connection.inputStream.use { input->
                 val bytes=java.io.ByteArrayOutputStream()
                 val buffer=ByteArray(4096)
                 while(true){val n=input.read(buffer);if(n<0)break;check(bytes.size()+n<=65536){"Invalid image host response"};bytes.write(buffer,0,n)}
-                JSONObject(bytes.toString("UTF-8"))
+                bytes.toString("UTF-8").trim()
             }
-            check(result.optBoolean("success")){"Image host reported a failure"}
-            val url=result.getJSONObject("data").getString("url")
-            val uri=URI(url)
-            check(uri.scheme=="https" && uri.host=="i.ibb.co" && uri.userInfo==null && uri.path.isNotBlank() && url.length<=1024){"Image host did not return a valid direct image URL"}
-            return url
         }finally{connection.disconnect()}
     }
+}
+internal class PhotoUploadRejected(message:String,val definite:Boolean):Exception(message)
+internal fun directPhotoUrl(value:String,host:String):String {
+    val uri=runCatching { URI(value) }.getOrNull()
+    check(uri!=null&&uri.scheme=="https"&&uri.host==host&&uri.userInfo==null&&uri.port==-1&&
+        uri.rawQuery==null&&uri.rawFragment==null&&uri.path.matches(Regex("/[A-Za-z0-9_./-]+\\.(?i:jpg|jpeg|png|webp)"))&&value.length<=1024){"Image host did not return a valid direct image URL"}
+    return value
+}
+internal class CatboxHost(private val transport:MultipartPhotoUpload=MultipartPhotoUpload(URL("https://catbox.moe/user/api.php"))):PhotoHost {
+    override fun upload(file:File,settings:PhotoSettings):String =
+        directPhotoUrl(transport.upload(file,mapOf("reqtype" to "fileupload"),"fileToUpload"),"files.catbox.moe")
+}
+internal class ImgBBHost(private val transport:MultipartPhotoUpload=MultipartPhotoUpload(URL("https://api.imgbb.com/1/upload"))):PhotoHost {
+    override fun upload(file:File,settings:PhotoSettings):String {
+        val fields=linkedMapOf("key" to settings.apiKey)
+        if(settings.expiration>0)fields["expiration"]=settings.expiration.toString()
+        val result=JSONObject(transport.upload(file,fields,"image"))
+        check(result.optBoolean("success")){"Image host reported a failure"}
+        return directPhotoUrl(result.getJSONObject("data").getString("url"),"i.ibb.co")
+    }
+}
+internal class ConfiguredPhotoHost:PhotoHost {
+    private val catbox=CatboxHost()
+    private val imgbb=ImgBBHost()
+    override fun upload(file:File,settings:PhotoSettings):String = when(settings.provider){
+        "catbox"->catbox.upload(file,settings)
+        "imgbb"->imgbb.upload(file,settings)
+        else->error("Unsupported image host")
+    }
+}
+internal fun uploadFailure(error:Throwable,provider:String):Pair<PhotoState,String> = when(error){
+    is java.net.UnknownHostException -> PhotoState.FAILED to "Cannot resolve $provider. Check the phone's DNS or network."
+    is java.net.ConnectException -> PhotoState.FAILED to "Could not connect to $provider. Check the network."
+    is PhotoUploadRejected -> (if(error.definite)PhotoState.FAILED else PhotoState.UNCERTAIN) to (error.message ?: "Host rejected upload")
+    else -> PhotoState.UNCERTAIN to "Upload not confirmed by $provider. Check the image host before retrying."
 }
 
 /** Only the core executor drives tick/retry. Upload runs in a separate
@@ -56,7 +88,7 @@ internal class PhotoSharing(
     private val enqueue:(()->Unit)->Unit,
     private val changed:()->Unit,
     private val log:(String)->Unit,
-    private val host:PhotoHost=ImgBBHost()
+    private val host:PhotoHost=ConfiguredPhotoHost()
 ):AutoCloseable {
     private val worker=Executors.newSingleThreadExecutor()
     private var busy=false
@@ -100,7 +132,7 @@ internal class PhotoSharing(
                 if(!closed){
                     try{
                         result.onSuccess { url->library.update(record.id){it.copy(state=PhotoState.UPLOADED,url=url,detail="Waiting to post to MRR")} }
-                            .onFailure { library.update(record.id){it.copy(state=PhotoState.UNCERTAIN,detail="Upload not confirmed. Check the image host before retrying.")};log("Photo upload not confirmed") }
+                            .onFailure { error->val (state,detail)=uploadFailure(error,settings.provider);library.update(record.id){it.copy(state=state,detail=detail)};log(detail) }
                     }finally{busy=false;changed()}
                 }
             }
