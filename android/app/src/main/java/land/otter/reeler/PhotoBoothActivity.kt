@@ -15,14 +15,14 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Size
+import android.os.Build
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextView
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 /** Fullscreen native attraction. No touch or chat action takes a picture.
  * Camera2 feeds a bounded YUV frame reader; only the newest frame is rendered.
@@ -32,9 +32,23 @@ class PhotoBoothActivity:Activity() {
     private var host:PhotoBoothRuntime?=null
     private var session:PhotoBoothRuntime.Session?=null
     private lateinit var imageView:ImageView
-    private lateinit var title:TextView
     private lateinit var message:TextView
-    private lateinit var controls:TextView
+    private var cameraReady=false
+    private var promptIndex=0
+    private val idlePrompt=object:Runnable {
+        override fun run(){
+            if(!resumed||!cameraReady||busy)return
+            val prompts=if(session?.preview==true)listOf("Setup\npreview") else listOf("Right:\nTake photo","Left / side:\nEffects",effect.label)
+            message.text=prompts[promptIndex%prompts.size]
+            promptIndex++
+            main.postDelayed(this,4000)
+        }
+    }
+    private fun showIdle(text:String){
+        main.removeCallbacks(idlePrompt)
+        message.text=text
+        main.postDelayed(idlePrompt,4000)
+    }
     @Volatile private var generation=0
     @Volatile private var resumed=false
     @Volatile private var effect=PhotoEffect.NORMAL
@@ -54,18 +68,27 @@ class PhotoBoothActivity:Activity() {
         super.onCreate(state)
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        val container=FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        imageView=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
-        container.addView(imageView,FrameLayout.LayoutParams(-1,-1))
-        fun label(size:Float)=TextView(this).apply {
-            textSize=size;setTextColor(Color.WHITE);gravity=Gravity.CENTER
-            setShadowLayer(4f,1f,2f,Color.BLACK);setPadding(12,8,12,8)
+        // Separate the live image from text. Never crop or paint instructions
+        // over the subject just to make the phone's aspect ratio fit.
+        val container=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
         }
-        title=label(22f);message=label(42f);controls=label(15f)
-        container.addView(title,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
-        container.addView(message,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
-        controls.text="LEFT: effect  •  RIGHT: photo  •  SIDE: previous"
-        container.addView(controls,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        imageView=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
+        container.addView(imageView,LinearLayout.LayoutParams(-1,0,0.68f))
+        message=TextView(this).apply {
+            setTextColor(Color.WHITE);gravity=Gravity.CENTER
+            setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+            includeFontPadding=false
+            val pad=(8*resources.displayMetrics.density).toInt()
+            setPadding(pad,pad,pad,pad)
+            // Fit the largest lettering the actual status region allows.
+            addOnLayoutChangeListener { _,l,t,r,b,ol,ot,orr,ob ->
+                if(r>l&&b>t&&(r-l!=orr-ol||b-t!=ob-ot))
+                    setAutoSizeTextTypeUniformWithConfiguration(1,maxOf(r-l,b-t),1,TypedValue.COMPLEX_UNIT_PX)
+            }
+        }
+        container.addView(message,LinearLayout.LayoutParams(-1,0,0.32f))
         setContentView(container)
     }
     override fun onResume(){super.onResume();resumed=true;attach()}
@@ -88,9 +111,8 @@ class PhotoBoothActivity:Activity() {
         host=runtime;session=next
         if(!runtime.attach(this,next)){finish();return}
         effectIndex=0;effect=next.profile.photo.effects.first()
-        title.text=next.profile.title+"  •  "+effect.label
-        controls.text=if(next.preview)"Setup preview • Resume appliance to use physical controls" else "LEFT: effect  •  RIGHT: photo  •  SIDE: previous"
-        message.text="Starting camera"
+        promptIndex=0
+        message.text="Starting\ncamera"
         if(!runtime.permissionGranted()){fail("Camera permission is missing");return}
         val id=runtime.cameraId(next.profile.photo.camera)
         if(id==null){fail("Selected camera unavailable");return}
@@ -98,6 +120,7 @@ class PhotoBoothActivity:Activity() {
     }
     private fun fail(text:String) {
         val s=session ?: return
+        main.removeCallbacks(idlePrompt);cameraReady=false
         message.text=text;host?.failed(this,s,text)
     }
     @SuppressLint("MissingPermission")
@@ -112,11 +135,9 @@ class PhotoBoothActivity:Activity() {
             val info=manager.getCameraCharacteristics(id)
             val sizes=info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
                 ?: error("Camera does not expose YUV frames")
-            // Bound both encoder/CPU work and storage. Prefer a usable 720p
-            // class frame, not the phone's maximum still-image resolution.
-            val size=sizes.filter { it.width.toLong()*it.height<=1280L*720 && maxOf(it.width,it.height)<=1280 }
-                .maxByOrNull { it.width*it.height } ?: sizes.minByOrNull { it.width.toLong()*it.height } ?: error("No supported camera size")
-            check(size.width.toLong()*size.height<=1920L*1080){"Camera frame size unsupported"}
+            val active=info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val size=PhotoCameraGeometry.choose(sizes.map { PhotoCameraGeometry.Frame(it.width,it.height) },
+                active?.let { PhotoCameraGeometry.Frame(it.width(),it.height()) })
             val sensor=info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
             val stream=ImageReader.newInstance(size.width,size.height,ImageFormat.YUV_420_888,3)
             reader=stream
@@ -137,7 +158,7 @@ class PhotoBoothActivity:Activity() {
                             if(generation!=gen||!resumed||session!==s||host?.isCurrent(s)!=true||effect!=frameEffect)return@post
                             latest=bitmap
                             if(!frozen)imageView.setImageBitmap(bitmap)
-                            if(message.text=="Starting camera")message.text=""
+                            if(!cameraReady){cameraReady=true;showIdle(if(s.preview)"Setup\npreview" else "Right:\nTake photo")}
                             host?.ready(this,s)
                         }
                     }catch(e:Exception){displayPending.set(false);main.post{if(generation==gen)fail("Camera frame failed: "+(e.message ?: "Unknown error"))}}
@@ -158,6 +179,15 @@ class PhotoBoothActivity:Activity() {
                                             val request=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                                 addTarget(stream.surface)
                                                 set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_AUTO)
+                                                val keys=info.availableCaptureRequestKeys.orEmpty()
+                                                if(active!=null&&CaptureRequest.SCALER_CROP_REGION in keys)
+                                                    set(CaptureRequest.SCALER_CROP_REGION,active)
+                                                if(Build.VERSION.SDK_INT>=30&&CaptureRequest.CONTROL_ZOOM_RATIO in keys&&
+                                                    info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.contains(1f)==true)
+                                                    set(CaptureRequest.CONTROL_ZOOM_RATIO,1f)
+                                                if(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE in keys&&
+                                                    info.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)==true)
+                                                    set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
                                             }.build()
                                             c.setRepeatingRequest(request,null,handler)
                                         }catch(e:Exception){fail("Camera preview failed: "+e.message)}
@@ -234,11 +264,12 @@ class PhotoBoothActivity:Activity() {
             val effects=s.profile.photo.effects
             effectIndex=(effectIndex+if(control==Control.NEXT)1 else effects.size-1)%effects.size
             effect=effects[effectIndex];latest=null
-            title.text=s.profile.title+"  •  "+effect.label
+            showIdle(effect.label)
             return MediaResult(Surface.READY,effect.label,dispatched=true,completed=true)
         }
         if(!runtime.canCapture())return MediaResult(Surface.READY,"Previous photo is still saving",completed=true)
         if(latest==null)return MediaResult(Surface.READY,"Wait for the camera frame",completed=true)
+        main.removeCallbacks(idlePrompt)
         busy=true;val gen=generation
         fun count(n:Int){
             if(generation!=gen||!resumed||!runtime.isCurrent(s)){busy=false;return}
@@ -251,8 +282,8 @@ class PhotoBoothActivity:Activity() {
                 main.postDelayed({count(n-1)},1000);return
             }
             val bitmap=latest
-            if(bitmap==null){busy=false;message.text="No camera frame";return}
-            frozen=true;imageView.setImageBitmap(bitmap);message.text="Saving photo"
+            if(bitmap==null){busy=false;showIdle("No camera\nframe");return}
+            frozen=true;imageView.setImageBitmap(bitmap);message.text="Saving\nphoto"
             if(s.profile.photo.shutter)runCatching {
                 if(sound==null)sound=MediaActionSound().apply{load(MediaActionSound.SHUTTER_CLICK)}
                 sound?.play(MediaActionSound.SHUTTER_CLICK)
@@ -260,7 +291,7 @@ class PhotoBoothActivity:Activity() {
             runtime.save(s,bitmap){status->
                 if(generation==gen&&resumed){
                     message.text=status
-                    main.postDelayed({if(generation==gen&&resumed){busy=false;frozen=false;message.text="";latest?.let(imageView::setImageBitmap)}},1800)
+                    main.postDelayed({if(generation==gen&&resumed){busy=false;frozen=false;showIdle("Right:\nTake photo");latest?.let(imageView::setImageBitmap)}},1800)
                 }
             }
         }
@@ -268,7 +299,8 @@ class PhotoBoothActivity:Activity() {
         return MediaResult(Surface.READY,"Photo countdown started",dispatched=true,completed=true)
     }
     private fun stopCamera(){
-        generation++;busy=false;frozen=false;latest=null
+        generation++;busy=false;frozen=false;latest=null;cameraReady=false
+        main.removeCallbacks(idlePrompt)
         countdownTone?.release();countdownTone=null
         if(::imageView.isInitialized)imageView.setImageDrawable(null)
         runCatching{captureSession?.close()};captureSession=null

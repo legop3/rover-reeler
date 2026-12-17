@@ -10,6 +10,10 @@ internal object PhotoEffects {
     private fun green(c:Int)=(c ushr 8) and 255
     private fun blue(c:Int)=c and 255
     private fun luma(c:Int)=(77*red(c)+150*green(c)+29*blue(c)) shr 8
+    private fun edge(input:IntArray,w:Int,h:Int,x:Int,y:Int):Int {
+        val l=luma(input[y*w+x])
+        return abs(l-luma(input[y*w+min(x+1,w-1)]))+abs(l-luma(input[min(y+1,h-1)*w+x]))
+    }
     fun render(input:IntArray,width:Int,height:Int,effect:PhotoEffect):IntArray = IntArray(input.size).also { renderInto(input,it,width,height,effect) }
     fun renderInto(input:IntArray,output:IntArray,width:Int,height:Int,effect:PhotoEffect) {
         require(width>0&&height>0&&input.size==width*height&&output.size==input.size&&input!==output)
@@ -34,8 +38,42 @@ internal object PhotoEffects {
                     rgb((v-64)*4,(v-128)*4,if(v<128)min(v*4,255) else (192-v)*4)
                 }
                 PhotoEffect.CARTOON -> {
-                    val edge=abs(luma(c)-luma(input[y*width+min(x+1,width-1)]))+abs(luma(c)-luma(input[min(y+1,height-1)*width+x]))
+                    val edge=edge(input,width,height,x,y)
                     if(edge>60)rgb(22,22,22) else rgb((r/48)*48+24,(g/48)*48+24,(b/48)*48+24)
+                }
+                PhotoEffect.NEGATIVE -> rgb(255-r,255-g,255-b)
+                PhotoEffect.POP_ART -> {
+                    val l=luma(c)
+                    when {
+                        l<64 -> rgb(37,16,91)
+                        l<128 -> rgb(233,44,117)
+                        l<192 -> rgb(26,215,220)
+                        else -> rgb(255,240,102)
+                    }
+                }
+                PhotoEffect.SKETCH -> {
+                    val v=(255-edge(input,width,height,x,y)*3-(255-luma(c))/5).coerceIn(0,255)
+                    rgb(v,v,v)
+                }
+                PhotoEffect.NEON -> {
+                    val e=edge(input,width,height,x,y).coerceAtMost(100)
+                    rgb(e*r/40,e*g/40,e*b/40)
+                }
+                PhotoEffect.NIGHT_VISION -> {
+                    val l=luma(c)
+                    rgb(l/6,l*5/4,l/3)
+                }
+                PhotoEffect.COOL -> rgb(r*3/4,g*9/10+12,b*6/5+30)
+                PhotoEffect.WARM -> rgb(r*11/10+22,g*21/20+8,b*3/4)
+                PhotoEffect.MIRROR -> input[y*width+min(x,width-1-x)]
+                PhotoEffect.VIGNETTE -> {
+                    val nx=(x-cx)/max(cx,1.0);val ny=(y-cy)/max(cy,1.0)
+                    val factor=(1.0-0.40*(nx*nx+ny*ny)).coerceAtLeast(0.2)
+                    rgb((r*factor).toInt(),(g*factor).toInt(),(b*factor).toInt())
+                }
+                PhotoEffect.DUOTONE -> {
+                    val l=luma(c)
+                    rgb(22+l*233/255,12+l*160/255,65+l*100/255)
                 }
                 else -> c
             }

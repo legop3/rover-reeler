@@ -28,6 +28,27 @@ class PhotoBoothTest {
         assertEquals("imgbb",PhotoSettings.parse(JSONObject().put("provider","imgbb").put("apiKey","oldkey").put("sharing",true)).provider)
     }
     private fun assertFails(f:()->Unit){try{f();fail("Invalid operation accepted")}catch(_:IllegalArgumentException){}}
+    @Test fun cameraGeometryPrioritizesSensorCoverage(){
+        fun f(w:Int,h:Int)=PhotoCameraGeometry.Frame(w,h)
+        val sizes=listOf(f(640,480),f(1280,720),f(1024,768),f(1600,1200),f(4000,3000))
+        assertEquals(f(1024,768),PhotoCameraGeometry.choose(sizes,f(4000,3000)))
+        assertEquals(f(1280,720),PhotoCameraGeometry.choose(sizes,f(1920,1080)))
+        assertEquals(f(1024,768),PhotoCameraGeometry.choose(sizes,f(3000,4000)))
+        assertEquals(f(1600,1200),PhotoCameraGeometry.choose(listOf(f(1280,720),f(1600,1200)),f(4000,3000)))
+        assertEquals(f(1280,720),PhotoCameraGeometry.choose(sizes,null))
+        assertEquals(f(1280,720),PhotoCameraGeometry.choose(listOf(f(1280,720)),f(4000,3000)))
+        assertFails { PhotoCameraGeometry.choose(listOf(f(4000,3000)),f(4000,3000)) }
+    }
+    @Test fun expandedEffectCatalogMigratesAllButPreservesCustomSelections(){
+        val legacy=PhotoEffect.entries.take(8)
+        val all=PhotoSettings(effects=legacy).json().apply { remove("effectsSchema") }
+        assertEquals(PhotoEffect.entries.toList(),PhotoSettings.parse(all).effects)
+        val custom=PhotoSettings(effects=listOf(PhotoEffect.MONO,PhotoEffect.FRAME))
+        assertEquals(custom,PhotoSettings.parse(custom.json().apply { remove("effectsSchema") }))
+        assertEquals(legacy,PhotoSettings.parse(PhotoSettings(effects=legacy).json()).effects)
+        val expanded=PhotoSettings(effects=listOf(PhotoEffect.NEGATIVE,PhotoEffect.NEON,PhotoEffect.MIRROR))
+        assertEquals(expanded,PhotoSettings.parse(expanded.json()))
+    }
     @Test fun effectsAreDeterministicAndDoNotAlterInput(){
         val input=IntArray(64){0xff000000.toInt() or (it*4 shl 16) or (255-it*4)}
         val original=input.copyOf()
@@ -35,6 +56,10 @@ class PhotoBoothTest {
             val result=PhotoEffects.render(input,8,8,effect)
             assertEquals(64,result.size);assertArrayEquals(result,PhotoEffects.render(input,8,8,effect))
         }
+        for(effect in PhotoEffect.entries.drop(8)){
+            assertFalse("New effect must transform the frame: $effect",PhotoEffects.render(input,8,8,effect).contentEquals(input))
+        }
+        assertEquals(0xff00ffff.toInt(),PhotoEffects.render(intArrayOf(0xffff0000.toInt()),1,1,PhotoEffect.NEGATIVE)[0])
         assertArrayEquals(original,input)
         val mono=PhotoEffects.render(input,8,8,PhotoEffect.MONO)
         for(c in mono){assertEquals(c and 255,(c ushr 8) and 255);assertEquals(c and 255,(c ushr 16) and 255)}

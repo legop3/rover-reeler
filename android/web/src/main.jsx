@@ -232,8 +232,8 @@ function Controller({ s, operate, busy, online }) {
   </>;
 }
 const controls = [['startup','Startup navigation'],['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
-const photoEffects=[['NORMAL','Normal'],['MONO','Black and white'],['SEPIA','Sepia'],['FISHEYE','Fisheye'],['PIXEL','Pixelated'],['THERMAL','Thermal'],['CARTOON','Cartoon'],['FRAME','Party frame']];
-const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,countdownSound:true,sharing:false,provider:'catbox',apiKey:'',expiration:86400});
+const photoEffects=[['NORMAL','Normal'],['MONO','Black and white'],['SEPIA','Sepia'],['FISHEYE','Fisheye'],['PIXEL','Pixelated'],['THERMAL','Thermal'],['CARTOON','Cartoon'],['FRAME','Party frame'],['NEGATIVE','Negative'],['POP_ART','Pop art'],['SKETCH','Pencil sketch'],['NEON','Neon edges'],['NIGHT_VISION','Night vision'],['COOL','Ice blue'],['WARM','Golden hour'],['MIRROR','Mirror world'],['VIGNETTE','Vignette'],['DUOTONE','Two tone']];
+const newPhoto = () => ({camera:'front',effectsSchema:2,effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,countdownSound:true,sharing:false,provider:'catbox',apiKey:'',expiration:86400});
 const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,kind:'EXTERNAL',photo:newPhoto(),readyTarget:'',startup:[],buttons:{},sounds:{}});
 const delayStep = duration => ({kind:'WAIT',duration});
 const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:140});

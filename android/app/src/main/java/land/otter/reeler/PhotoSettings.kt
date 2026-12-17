@@ -6,7 +6,10 @@ import org.json.JSONObject
 enum class ActivityKind { EXTERNAL, PHOTO_BOOTH }
 enum class PhotoEffect(val label:String) {
     NORMAL("Normal"), MONO("Black and white"), SEPIA("Sepia"), FISHEYE("Fisheye"),
-    PIXEL("Pixelated"), THERMAL("Thermal"), CARTOON("Cartoon"), FRAME("Party frame")
+    PIXEL("Pixelated"), THERMAL("Thermal"), CARTOON("Cartoon"), FRAME("Party frame"),
+    NEGATIVE("Negative"), POP_ART("Pop art"), SKETCH("Pencil sketch"), NEON("Neon edges"),
+    NIGHT_VISION("Night vision"), COOL("Ice blue"), WARM("Golden hour"),
+    MIRROR("Mirror world"), VIGNETTE("Vignette"), DUOTONE("Two tone")
 }
 data class PhotoSettings(
     val camera:String="front",
@@ -32,7 +35,7 @@ data class PhotoSettings(
         require(!sharing || provider!="imgbb" || apiKey.isNotBlank()) { "Enter a hosting API key before enabling sharing" }
         require(expiration==0 || expiration in 60..15552000) { "Image expiration must be permanent or 60 to 15552000 seconds" }
     }
-    fun json()=JSONObject().put("camera",camera).put("effects",JSONArray(effects.map { it.name }))
+    fun json()=JSONObject().put("camera",camera).put("effectsSchema",2).put("effects",JSONArray(effects.map { it.name }))
         .put("countdown",countdown).put("quality",quality).put("branding",branding).put("shutter",shutter)
         .put("sharing",sharing).put("provider",provider).put("apiKey",apiKey).put("expiration",expiration).put("countdownSound",countdownSound)
     companion object {
@@ -41,8 +44,12 @@ data class PhotoSettings(
             val raw=j.optJSONArray("effects")
             val key=j.optString("apiKey")
             val provider=j.optString("provider","catbox").let { if(it=="imgbb"&&key.isBlank())"catbox" else it }
-            return PhotoSettings(j.optString("camera","front"),
-                if(raw==null)PhotoEffect.entries.toList() else (0 until raw.length()).map { PhotoEffect.valueOf(raw.getString(it)) },
+            val selected=if(raw==null)PhotoEffect.entries.toList() else (0 until raw.length()).map { PhotoEffect.valueOf(raw.getString(it)) }
+            val legacy=PhotoEffect.entries.take(8)
+            // Existing "all effects" profiles gain the expanded catalog.
+            // Explicit subsets and subsequent edits remain untouched.
+            val effects=if(j.optInt("effectsSchema",1)<2&&selected==legacy)PhotoEffect.entries.toList() else selected
+            return PhotoSettings(j.optString("camera","front"),effects,
                 j.optInt("countdown",3),j.optInt("quality",85),j.optString("branding"),
                 j.optBoolean("shutter",true),j.optBoolean("sharing",false),provider,
                 key,j.optInt("expiration",86400),j.optBoolean("countdownSound",true))
