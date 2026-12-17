@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <ctype.h>
 #include <limits.h>
@@ -256,14 +257,16 @@ static int start_video(unsigned token,const char *width,const char *height) {
     if(!token || !integer(width,16,1920) || !integer(height,16,1920)) return 2;
     stop_video(1);
     char size[32];
-    snprintf(size,sizeof(size),"%sx%s",width,height);
+    snprintf(size,sizeof(size),"%dx%d",atoi(width),atoi(height));
     int fd[2];
     if(pipe(fd)) return 1;
     fcntl(fd[0],F_SETFD,FD_CLOEXEC);
     fcntl(fd[1],F_SETFD,FD_CLOEXEC);
+    pid_t parent=getpid();
     pid_t pid=fork();
     if(pid<0){close(fd[0]);close(fd[1]);return 1;}
     if(pid==0){
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || getppid()!=parent) _exit(126);
         close(fd[0]);
         int null=open("/dev/null",O_RDWR);
         if(null<0) _exit(126);
@@ -274,7 +277,10 @@ static int start_video(unsigned token,const char *width,const char *height) {
             "--bit-rate","2500000","--time-limit","180","-",NULL};
         execv(args[0],args); _exit(127);
     }
-    close(fd[1]); video_fd=fd[0]; video_pid=pid; video_token=token;
+    close(fd[1]);
+    int flags=fcntl(fd[0],F_GETFL,0);
+    if(flags>=0) fcntl(fd[0],F_SETFL,flags|O_NONBLOCK);
+    video_fd=fd[0]; video_pid=pid; video_token=token;
     return 0;
 }
 static void command(char *line) {

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { frames } from './fixtures/h264.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -36,10 +36,16 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       if(req.url==='/api/video'){
         res.setHeader('Content-Type','video/h264');
         res.setHeader('X-Reeler-Stream',String(++captures));
-        // The video fixture is generated with an actual H.264 encoder.
-        const child=spawn('ffmpeg',['-hide_banner','-loglevel','error','-re','-f','lavfi','-i','testsrc2=size=90x160:rate=30','-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-pix_fmt','yuv420p','-f','h264','pipe:1'],{stdio:['ignore','pipe','ignore']});
-        res.on('close',()=>child.kill());
-        child.stdout.pipe(res);
+        // Real H.264 access units, delivered continuously at their encoded rate.
+        let index=0;
+        const tick=()=>{
+          const frame=frames[index++%frames.length];
+          const cut=Math.min(frame.length,19);
+          res.write(frame.subarray(0,cut));res.write(frame.subarray(cut));
+        };
+        res.flushHeaders();tick();
+        const timer=setInterval(tick,67);
+        res.on('close',()=>clearInterval(timer));
         return;
       }
       if(req.url==='/api/desktop'){

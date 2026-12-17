@@ -69,8 +69,6 @@ jobs:
           PY
       - name: Run unit tests and build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
-      - name: Verify H.264 test encoder
-        run: ffmpeg -hide_banner -encoders | grep -F libx264
       - name: Install browser for UI integration tests
         working-directory: android/web
         run: npx playwright install --with-deps chromium
