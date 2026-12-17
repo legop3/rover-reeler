@@ -5,6 +5,7 @@ import { PAGE_THEME_OPTIONS, getPageThemeClass, normalizePageThemeKey } from '@m
 import { themeGapClass } from '@mrr/themes/layout.js';
 import { api } from './api.js';
 import JMuxer from 'jmuxer';
+import { maintainLiveEdge } from './live-video.js';
 import './style.css';
 
 const Button = ({ children, ...props }) => <button type="button" className="button-dark px-3 py-2 disabled:opacity-50" {...props}>{children}</button>;
@@ -232,13 +233,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
         setStream(token);
         setVideoStatus('Waiting for video');
         // Live display, not VOD: do not preserve an accumulating playout queue.
-        catchup=setInterval(()=>{
-          if(!live||!node.buffered.length||node.seeking)return;
-          const end=node.buffered.end(node.buffered.length-1),lag=end-node.currentTime;
-          if(lag>0.45){node.currentTime=Math.max(node.buffered.start(node.buffered.length-1),end-0.10);node.playbackRate=1;}
-          else node.playbackRate=lag>0.23?1.15:1;
-          if(node.paused)node.play().catch(()=>{});
-        },100);
+        catchup=setInterval(()=>{if(live)maintainLiveEdge(node);},100);
         const reader=response.body.getReader();
         try{
           while(live){

@@ -3,11 +3,19 @@ package land.otter.reeler
 import android.content.Context
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
+import java.io.InputStream
+import java.net.Socket
 
 /** Trusted-LAN HTTP. Mutations require same-origin requests and a custom header;
  * this is not authentication. No arbitrary paths or shell commands are exposed. */
 class AdminServer(private val context: Context, private val core: ApplianceCore) : NanoHTTPD("0.0.0.0", PORT) {
     companion object { const val PORT = 8080 }
+    override fun createClientHandler(socket:Socket,inputStream:InputStream):ClientHandler {
+        // Small live video packets and interactive command responses must
+        // not wait for TCP's small-write coalescing algorithm.
+        socket.tcpNoDelay=true
+        return super.createClientHandler(socket,inputStream)
+    }
     override fun serve(session: IHTTPSession): Response {
         val host = session.headers["host"] ?: ""
         val allowedHosts = localAddresses().map { "$it:$PORT" }.toSet() + "localhost:$PORT"

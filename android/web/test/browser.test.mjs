@@ -20,7 +20,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
       apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
-  let saves = 0, checks = 0, captures=0, taught=0, launches=0;
+  let saves = 0, checks = 0, captures=0, taught=0, launches=0, burstVideo=null;
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -45,7 +45,9 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         };
         res.flushHeaders();tick();
         const timer=setInterval(tick,67);
-        res.on('close',()=>clearInterval(timer));
+        const burst=()=>{for(let i=0;i<45;i++)tick();};
+        burstVideo=burst;
+        res.on('close',()=>{clearInterval(timer);if(burstVideo===burst)burstVideo=null;});
         return;
       }
       if(req.url==='/api/desktop'){
@@ -150,17 +152,17 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       const video=document.querySelector('video[aria-label="Live phone screen"]');
       return video.currentTime>t+0.2 && video.getVideoPlaybackQuality().totalVideoFrames>=3;
     },startTime);
-    // Exercise real decoded playback after forcing the player behind the
-    // live edge. A maintenance desktop must catch up instead of playing old video.
-    await page.waitForFunction(()=>{
+    // Inject a real burst of encoded data instead of relying on a live
+    // player retaining old history. Confirm decoded playback advances and
+    // the playhead stays close to the newest buffered frame.
+    const beforeBurst=await preview.evaluate(v=>({frames:v.getVideoPlaybackQuality().totalVideoFrames,time:v.currentTime}));
+    assert.ok(burstVideo,'Video stream is active');
+    burstVideo();
+    await page.waitForFunction(previous=>{
       const v=document.querySelector('video[aria-label="Live phone screen"]');
-      return v.buffered.length>0 && v.buffered.end(v.buffered.length-1)-v.buffered.start(v.buffered.length-1)>1.3;
-    },undefined,{timeout:6000});
-    await preview.evaluate(v=>{v.pause();v.currentTime=v.buffered.end(v.buffered.length-1)-1.1;});
-    await page.waitForFunction(()=>{
-      const v=document.querySelector('video[aria-label="Live phone screen"]');
-      return !v.paused && v.buffered.length>0 && v.buffered.end(v.buffered.length-1)-v.currentTime<0.6;
-    },undefined,{timeout:2000});
+      return !v.paused && v.buffered.length>0 && v.getVideoPlaybackQuality().totalVideoFrames>previous.frames+3
+        && v.currentTime>previous.time+0.2 && v.buffered.end(v.buffered.length-1)-v.currentTime<0.6;
+    },beforeBurst,{timeout:5000});
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
     await preview.click();
     await page.getByRole('group',{name:'Detected elements'}).getByText('Play',{exact:true}).waitFor();
