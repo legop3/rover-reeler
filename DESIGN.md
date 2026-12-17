@@ -67,7 +67,7 @@ This is a physical input adapter, not an autonomous engagement bot. Do not use p
 - Left/side buttons cycle effects; right button initiates capture.
 - Clear countdown, shutter sound, capture feedback and captured-photo preview, followed by return to live preview. Prevent overlapping captures.
 - Configurable effects, quality and optional framing/branding. Activate the camera only while needed and release it on sleep, maintenance or activity exit.
-- Compress photos locally and strip unnecessary metadata.
+- Compress photos locally and strip unnecessary metadata. Preserve captured originals in a bounded local library with download and explicit deletion; refuse new captures when full.
 - Upload directly from the phone to a replaceable free image-hosting API. ImgBB is an initial candidate, not a hardcoded requirement. Verify provider availability, limits, direct image URL support and retention. Configure credentials and expiration where supported.
 - Photo sharing must be enabled/configured by the owner. Explain that shared image URLs may be public. Never upload camera previews or silently capture photos.
 - After successful upload, post the direct image URL in MRR chat so its existing image embedding can display it. No upstream MRR changes or MRR-hosted photo storage.

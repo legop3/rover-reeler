@@ -28,7 +28,7 @@ import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
 
 enum class Surface { OTHER, HOME, READY, BLOCKED, UNKNOWN, UNAVAILABLE }
-data class MediaResult(val surface: Surface, val message: String, val dispatched: Boolean = false, val completed: Boolean = false)
+data class MediaResult(val surface: Surface, val message: String, val dispatched: Boolean = false, val completed: Boolean = false, val notStarted:Boolean=false)
 
 /** Generic app-profile executor. No app-specific code or private media APIs. */
 class MediaAccess : AccessibilityService() {
@@ -407,7 +407,7 @@ class MediaAccess : AccessibilityService() {
     }
     fun perform(profile: ActivityProfile,control: Control,root: RootAccess,allowed: ()->Boolean): MediaResult {
         val state=probe(profile)
-        if(state.surface!=Surface.READY) return state
+        if(state.surface!=Surface.READY) return state.copy(notStarted=true)
         return runSequence(profile,profile.buttons[control].orEmpty(),root,allowed)
     }
 }

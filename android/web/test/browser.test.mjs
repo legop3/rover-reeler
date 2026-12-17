@@ -15,12 +15,13 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     plugged: true, charging: true, temperature: 31.5, uptime: 123, screenOn: true,
     addresses: ['192.168.0.20'], devices: [{ name: 'Test keyboard', descriptor: 'abc', external: true }],
     events: [{ time: 1000, message: 'Root access granted' }], configError: null,
+    photos:{items:[],bytes:0,maxBytes:134217728,maxPhotos:100,canCapture:true},
     station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
-      accessibility: true, stats: '0 accepted physical presses', ready: false,
+      accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:false},
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false}], learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
       apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
-  let saves = 0, checks = 0, captures=0, taught=0, launches=0, inspected=0, burstVideo=null;
+  let saves = 0, checks = 0, captures=0, taught=0, launches=0, inspected=0, burstVideo=null, activeGestures=0, booths=0;
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -67,6 +68,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         let value;
         if(data.operation==='openApp'){
           assert.equal(data.packageId,'org.example.arcade'); launches++; value={message:'App opened'};
+        } else if(data.operation==='gesture'){
+          assert.equal(state.station.maintenance,false);assert.ok(data.stream>0);activeGestures++;value={message:'Tap sent'};
         } else if(data.operation==='inspectElements'){
           inspected++;
           assert.equal(data.packageId,'org.example.arcade');assert.ok(data.stream>0 && data.stream<=captures);
@@ -106,7 +109,12 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
           state.station.activity = data.activity;
           state.station.title = state.station.available.find(p=>p.id===data.activity).title;
         }
-        if(data.operation==='saveProfile'){
+        if(data.operation==='saveProfile'&&data.profile.kind==='PHOTO_BOOTH'){
+          assert.equal(data.profile.id,'photo');assert.equal(data.profile.enabled,true);
+          assert.equal(data.profile.packageId,'');assert.deepEqual(data.profile.buttons,{});
+          assert.equal(data.profile.photo.countdown,4);assert.equal(data.profile.photo.sharing,false);
+          booths++;state.station.available.push({...data.profile,installed:true,available:false,unavailableReason:'Open Photo Booth for setup to grant camera access'});
+        } else if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
           assert.equal(data.profile.buttons.NEXT[0].kind,'CLICK');
           assert.equal(JSON.parse(data.profile.buttons.NEXT[0].target.slice(3)).description,'Play');
@@ -116,6 +124,12 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
           assert.equal(data.profile.enabled,true);
           assert.equal(taught,1);
           state.station.available.push({...data.profile,installed:true,available:true});
+        }
+        if(data.operation==='openApp'&&data.activity==='photo'){
+          state.station.photoBooth.permission=true;
+          state.station.available.find(p=>p.id==='photo').available=true;
+          state.station.available.find(p=>p.id==='photo').unavailableReason='';
+          state.station.setupProfile='photo';state.station.setupStatus='Launch requested; check the phone screen';
         }
         res.end(JSON.stringify(state)); return;
       }
@@ -206,6 +220,19 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button',{name:'Stop preview',exact:true}).click();
     await page.getByRole('button',{name:'Save activity',exact:true}).click();
     await page.getByText('Chat: reeler arcade',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Add Photo Booth',exact:true}).click();
+    await page.getByLabel('Countdown (seconds)',{exact:true}).fill('4');
+    await page.getByRole('button',{name:'Save activity',exact:true}).click();
+    await page.getByText('Chat: reeler photo',{exact:true}).waitFor();
+    assert.equal(booths,1);
+    await page.getByRole('button',{name:'Enable camera & preview',exact:true}).click();
+    await page.getByRole('button',{name:'Preview Photo Booth',exact:true}).waitFor();
+    state.station.maintenance=false;state.station.status='Ready';state.station.ready=true;
+    await page.getByRole('button',{name:'Phone screen',exact:true}).click();
+    await page.locator('video[aria-label="Live phone screen"][aria-disabled="false"]').waitFor({timeout:12000});
+    await page.locator('video[aria-label="Live phone screen"]').click();
+    await page.getByText('Tap sent',{exact:true}).waitFor();
+    assert.equal(activeGestures,1);assert.equal(state.station.maintenance,false);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const nickname = page.getByLabel('Bot nickname');
     await nickname.fill('New station');

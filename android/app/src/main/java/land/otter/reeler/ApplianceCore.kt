@@ -25,7 +25,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     private val root = RootAccess(context)
     private val tracker = HealthTracker()
     private val events = ArrayDeque<JSONObject>()
-    private var config = Config()
+    @Volatile private var config = Config()
     private var configError: String? = null
     private var rootOk = false
     private var rootStatus = "Checking root"
@@ -33,8 +33,12 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     private var battery = BatteryReading(null, false, false, null)
     private var devices = JSONArray()
     private val mrr = MrrClient(executor, ::publish, ::log, ::reportProblems, ::answer)
+    private val photos=PhotoLibrary(File(context.filesDir,"photos"))
+    private val sharing=PhotoSharing(photos,{config},{mrr.ready},mrr::sendConfirmed,::enqueue,::publish,::log)
+    private val booth=PhotoBoothRuntime(context,root,photos,{config.server},{enqueue { publish() }},
+        {enqueue { log("Photo Booth captured a photo");publish() }})
     private val station = Station(context, executor, root, { config }, { rootOk && root.alive && configError == null },
-        ::persistStation, ::stationChanged, ::stationEvent, mrr::send)
+        ::persistStation, ::stationChanged, ::stationEvent, mrr::send, booth)
     @Volatile private var snapshot = "{}"
     @Volatile private var closed = false
 
@@ -51,10 +55,13 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }, 3, 3, TimeUnit.SECONDS)
         executor.scheduleWithFixedDelay({
             try { station.tick() } catch (e: Exception) { log("Station operation failed: ${e.message}"); publish() }
+            try { sharing.tick() } catch(e:Exception) { log("Photo sharing operation failed");publish() }
         }, 500, 500, TimeUnit.MILLISECONDS)
     }
 
+    private fun enqueue(block:()->Unit) { if(!closed)runCatching { executor.execute { if(!closed)block() } } }
     fun state(): String = snapshot
+    fun photoFile(id:String)=photos.file(id)
     fun save(raw: String): String {
         val requested = Config.parse(JSONObject(raw))
         return executor.submit<String> {
@@ -101,6 +108,8 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
                 "cancelLearn" -> station.cancelLearn()
                 "clear" -> station.clear(Control.valueOf(j.getString("control")))
                 "test" -> station.test()
+                "retryPhoto" -> sharing.retry(j.getString("id"))
+                "deletePhoto" -> photos.delete(j.getString("id"))
                 else -> throw IllegalArgumentException("Unknown station operation")
             }
             publish(); snapshot
@@ -190,7 +199,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             (if (battery.charging) "charging" else if (battery.plugged) "external power connected" else "on battery") +
             ". " + station.problems().joinToString(" ")
         "modes" -> station.modes()
-        "stats" -> station.stats()
+        "stats" -> station.stats()+"\nPhoto library: ${photos.all().size} saved, ${photos.all().count { it.state==PhotoState.SHARED }} shared."
         "help" -> station.chatHelp()
         else -> runCatching { station.select(command,publicRequest=true) }.getOrElse { it.message ?: "Activity unavailable" }
     }
@@ -211,12 +220,13 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             put("uptime", SystemClock.elapsedRealtime() / 1000)
             put("devices", devices); put("events", JSONArray(events.toList()))
             put("addresses", JSONArray(localAddresses().filter { it != "127.0.0.1" }))
+            put("photos",photos.json())
         }.toString()
     }
     fun close() {
         closed = true
         rootWorker.shutdownNow()
-        executor.execute { station.close(); mrr.close(); root.close() }
+        executor.execute { sharing.close();station.close(); mrr.close(); root.close() }
         executor.shutdown()
     }
 }

@@ -64,7 +64,7 @@ internal class ActivityStartup(
             if(!allowed())return cancelled()
             if(!result.completed)return Preparation(result.copy(message="Startup failed: ${result.message}",completed=false))
         }
-        state=awaitState(4000){it==Surface.READY}
+        state=awaitState(if(profile.kind==ActivityKind.PHOTO_BOOTH)8000 else 4000){it==Surface.READY}
         if(!allowed())return cancelled()
         if(state.surface!=Surface.READY)return problem(state.surface,
             if(state.surface==Surface.BLOCKED)"App needs human attention" else "${profile.title} opened, but the configured ready screen was not found. Check startup navigation and readiness.")

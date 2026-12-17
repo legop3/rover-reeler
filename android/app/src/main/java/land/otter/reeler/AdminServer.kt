@@ -27,7 +27,14 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                     "/app.js" -> asset("app.js", "application/javascript; charset=utf-8")
                     "/style.css" -> asset("style.css", "text/css; charset=utf-8")
                     "/api/state" -> response(Response.Status.OK, "application/json", core.state())
-                    else -> json(Response.Status.NOT_FOUND, error("Not found"))
+                    else -> {
+                        val path=session.uri
+                        val match=Regex("/api/photos/([a-f0-9]{32})\\.jpg").matchEntire(path)
+                        val file=match?.groupValues?.get(1)?.let(core::photoFile)
+                        if(file!=null)newFixedLengthResponse(Response.Status.OK,"image/jpeg",file.inputStream(),file.length()).apply {
+                            addHeader("Cache-Control","no-store");addHeader("X-Content-Type-Options","nosniff")
+                        } else json(Response.Status.NOT_FOUND,error("Not found"))
+                    }
                 }
             } else if (session.method == Method.POST) {
                 val origin = session.headers["origin"]

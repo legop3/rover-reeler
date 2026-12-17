@@ -198,6 +198,8 @@ class RootAccess(private val context: Context) : AutoCloseable {
         return execute("launch ${component.flattenToString()}")
     }
     fun returnToEditor()=execute("editor")
+    fun launchBooth()=execute("booth")
+    fun allowCamera()=execute("cameraaccess")
     fun tap(x:Int,y:Int)=execute("tap $x $y")
     fun swipe(x:Int,y:Int,toX:Int,toY:Int,ms:Int)=execute("swipe $x $y $toX $toY $ms")
     fun desktopKey(code:Int)=execute("desktopkey $code")

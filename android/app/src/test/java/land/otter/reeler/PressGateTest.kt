@@ -29,6 +29,17 @@ class PressGateTest {
         assertTrue(gate.expire(121000))
         assertNull(gate.take(121001))
     }
+    @Test fun preflightFailureCanRestoreOnlyTheOriginalUnstartedRequest() {
+        val gate=PressGate()
+        assertTrue(gate.offer(Control.NEXT,1000))
+        val first=gate.take(1200)!!
+        assertTrue(gate.restore(first,1300))
+        assertEquals(Control.NEXT,gate.take(1400)?.control)
+        assertTrue(gate.offer(Control.LIKE,1800))
+        assertFalse(gate.restore(first,1900))
+        gate.reset()
+        assertFalse(gate.restore(first,22000))
+    }
     @Test fun staleActionsAndMaintenanceCannotReplay() {
         val gate = PressGate()
         assertTrue(gate.offer(Control.LIKE, 1000))

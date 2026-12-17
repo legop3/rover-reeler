@@ -1,0 +1,260 @@
+package land.otter.reeler
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.graphics.*
+import android.hardware.camera2.*
+import android.media.Image
+import android.media.ImageReader
+import android.media.MediaActionSound
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Size
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+
+/** Fullscreen native attraction. No touch or chat action takes a picture.
+ * Camera2 feeds a bounded YUV frame reader; only the newest frame is rendered.
+ * Camera, countdown, and view are released when the activity leaves foreground. */
+class PhotoBoothActivity:Activity() {
+    private val main=Handler(Looper.getMainLooper())
+    private var host:PhotoBoothRuntime?=null
+    private var session:PhotoBoothRuntime.Session?=null
+    private lateinit var imageView:ImageView
+    private lateinit var title:TextView
+    private lateinit var message:TextView
+    private lateinit var controls:TextView
+    @Volatile private var generation=0
+    @Volatile private var resumed=false
+    @Volatile private var effect=PhotoEffect.NORMAL
+    @Volatile private var latest:Bitmap?=null
+    private var effectIndex=0
+    private var busy=false
+    private var frozen=false
+    private var cameraThread:HandlerThread?=null
+    private var reader:ImageReader?=null
+    private var camera:CameraDevice?=null
+    private var captureSession:CameraCaptureSession?=null
+    private var sound:MediaActionSound?=null
+
+    override fun onCreate(state:Bundle?) {
+        super.onCreate(state)
+        window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        val container=FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        imageView=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
+        container.addView(imageView,FrameLayout.LayoutParams(-1,-1))
+        fun label(size:Float)=TextView(this).apply {
+            textSize=size;setTextColor(Color.WHITE);gravity=Gravity.CENTER
+            setShadowLayer(4f,1f,2f,Color.BLACK);setPadding(12,8,12,8)
+        }
+        title=label(22f);message=label(42f);controls=label(15f)
+        container.addView(title,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        container.addView(message,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
+        controls.text="LEFT: effect  •  RIGHT: photo  •  SIDE: previous"
+        container.addView(controls,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        setContentView(container)
+    }
+    override fun onResume(){super.onResume();resumed=true;attach()}
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);if(resumed)attach()}
+    override fun onPause(){resumed=false;stopCamera();host?.detach(this);session=null;super.onPause()}
+    override fun onDestroy(){stopCamera();sound?.release();sound=null;super.onDestroy()}
+    override fun onWindowFocusChanged(hasFocus:Boolean){
+        super.onWindowFocusChanged(hasFocus)
+        if(hasFocus)window.decorView.systemUiVisibility=5894 or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+    }
+    internal fun stopSession(s:PhotoBoothRuntime.Session){
+        if(session===s){stopCamera();host?.detach(this);session=null;finish()}
+    }
+    private fun attach(){
+        val runtime=PhotoBoothRuntime.current
+        val next=runtime?.session()
+        if(runtime==null||next==null){finish();return}
+        if(host===runtime&&session===next&&cameraThread!=null)return
+        stopCamera();host?.detach(this)
+        host=runtime;session=next
+        if(!runtime.attach(this,next)){finish();return}
+        effectIndex=0;effect=next.profile.photo.effects.first()
+        title.text=next.profile.title+"  •  "+effect.label
+        controls.text=if(next.preview)"Setup preview • Resume appliance to use physical controls" else "LEFT: effect  •  RIGHT: photo  •  SIDE: previous"
+        message.text="Starting camera"
+        if(!runtime.permissionGranted()){fail("Camera permission is missing");return}
+        val id=runtime.cameraId(next.profile.photo.camera)
+        if(id==null){fail("Selected camera unavailable");return}
+        startCamera(id,next)
+    }
+    private fun fail(text:String) {
+        val s=session ?: return
+        message.text=text;host?.failed(this,s,text)
+    }
+    @SuppressLint("MissingPermission")
+    private fun startCamera(id:String,s:PhotoBoothRuntime.Session){
+        val manager=getSystemService(CameraManager::class.java)
+        val gen=++generation
+        val thread=HandlerThread("reeler-photo-camera").apply{start()}
+        cameraThread=thread;val handler=Handler(thread.looper)
+        val displayPending=AtomicBoolean()
+        val front=s.profile.photo.camera=="front"
+        try{
+            val info=manager.getCameraCharacteristics(id)
+            val sizes=info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
+                ?: error("Camera does not expose YUV frames")
+            // Bound both encoder/CPU work and storage. Prefer a usable 720p
+            // class frame, not the phone's maximum still-image resolution.
+            val size=sizes.filter { it.width.toLong()*it.height<=1280L*720 && maxOf(it.width,it.height)<=1280 }
+                .maxByOrNull { it.width*it.height } ?: sizes.minByOrNull { it.width.toLong()*it.height } ?: error("No supported camera size")
+            check(size.width.toLong()*size.height<=1920L*1080){"Camera frame size unsupported"}
+            val sensor=info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+            val stream=ImageReader.newInstance(size.width,size.height,ImageFormat.YUV_420_888,3)
+            reader=stream
+            var last=0L
+            stream.setOnImageAvailableListener({ source->
+                val frame=runCatching{source.acquireLatestImage()}.getOrNull()
+                if(frame!=null)frame.use {
+                    if(generation!=gen||!resumed||SystemClock.elapsedRealtime()-last<66||!displayPending.compareAndSet(false,true))return@use
+                    last=SystemClock.elapsedRealtime()
+                    try{
+                        val rotation=when(windowManager.defaultDisplay.rotation){android.view.Surface.ROTATION_90->90;android.view.Surface.ROTATION_180->180;android.view.Surface.ROTATION_270->270;else->0}
+                        val degrees=if(front)(sensor+rotation)%360 else (sensor-rotation+360)%360
+                        val frameEffect=effect
+                        val bitmap=render(it,frameEffect,degrees,front,s.profile.photo.branding)
+                        main.post {
+                            displayPending.set(false)
+                            if(generation!=gen||!resumed||session!==s||host?.isCurrent(s)!=true||effect!=frameEffect)return@post
+                            latest=bitmap
+                            if(!frozen)imageView.setImageBitmap(bitmap)
+                            if(message.text=="Starting camera")message.text=""
+                            host?.ready(this,s)
+                        }
+                    }catch(e:Exception){displayPending.set(false);main.post{if(generation==gen)fail("Camera frame failed: "+(e.message ?: "Unknown error"))}}
+                }
+            },handler)
+            manager.openCamera(id,object:CameraDevice.StateCallback(){
+                override fun onOpened(device:CameraDevice){
+                    main.post {
+                        if(generation!=gen||!resumed){device.close();return@post}
+                        camera=device
+                        try {
+                            device.createCaptureSession(listOf(stream.surface),object:CameraCaptureSession.StateCallback(){
+                                override fun onConfigured(c:CameraCaptureSession){
+                                    main.post {
+                                        if(generation!=gen||!resumed){c.close();return@post}
+                                        captureSession=c
+                                        try {
+                                            val request=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                                addTarget(stream.surface)
+                                                set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_AUTO)
+                                            }.build()
+                                            c.setRepeatingRequest(request,null,handler)
+                                        }catch(e:Exception){fail("Camera preview failed: "+e.message)}
+                                    }
+                                }
+                                override fun onConfigureFailed(c:CameraCaptureSession){c.close();main.post{if(generation==gen)fail("Camera configuration failed")}}
+                            },main)
+                        }catch(e:Exception){fail("Camera preview failed: "+e.message)}
+                    }
+                }
+                override fun onDisconnected(device:CameraDevice){device.close();main.post{if(generation==gen)fail("Camera disconnected")}}
+                override fun onError(device:CameraDevice,code:Int){device.close();main.post{if(generation==gen)fail("Camera error ($code)")}}
+            },main)
+        }catch(e:Exception){fail("Could not open camera: "+e.message);stopCamera()}
+    }
+    private fun render(frame:Image,e:PhotoEffect,rotation:Int,mirror:Boolean,branding:String):Bitmap {
+        val w=frame.width;val h=frame.height
+        val planes=frame.planes
+        val y=planes[0].buffer;val u=planes[1].buffer;val v=planes[2].buffer
+        val yo=y.position();val uo=u.position();val vo=v.position()
+        val ys=planes[0].rowStride;val us=planes[1].rowStride;val vs=planes[2].rowStride
+        val yp=planes[0].pixelStride;val up=planes[1].pixelStride;val vp=planes[2].pixelStride
+        val pixels=IntArray(w*h)
+        for(row in 0 until h)for(col in 0 until w){
+            val l=((y.get(yo+row*ys+col*yp).toInt() and 255)-16).coerceAtLeast(0)
+            val cb=(u.get(uo+row/2*us+col/2*up).toInt() and 255)-128
+            val cr=(v.get(vo+row/2*vs+col/2*vp).toInt() and 255)-128
+            val r=((298*l+409*cr+128) shr 8).coerceIn(0,255)
+            val g=((298*l-100*cb-208*cr+128) shr 8).coerceIn(0,255)
+            val b=((298*l+516*cb+128) shr 8).coerceIn(0,255)
+            pixels[row*w+col]=0xff000000.toInt() or (r shl 16) or (g shl 8) or b
+        }
+        val raw=Bitmap.createBitmap(PhotoEffects.render(pixels,w,h,e),w,h,Bitmap.Config.ARGB_8888)
+        val transform=Matrix().apply { postRotate(rotation.toFloat());if(mirror)postScale(-1f,1f) }
+        val rotated=Bitmap.createBitmap(raw,0,0,w,h,transform,true)
+        if(rotated!==raw)raw.recycle()
+        if(e!=PhotoEffect.FRAME&&branding.isEmpty())return rotated
+        val output=rotated.copy(Bitmap.Config.ARGB_8888,true) ?: error("Could not render photo")
+        rotated.recycle()
+        val canvas=Canvas(output);val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        val scale=minOf(output.width,output.height).toFloat()
+        if(e==PhotoEffect.FRAME){
+            paint.style=Paint.Style.STROKE;paint.strokeWidth=scale*0.07f;paint.color=0xffff64ae.toInt()
+            canvas.drawRect(0f,0f,output.width.toFloat(),output.height.toFloat(),paint)
+            paint.strokeWidth=scale*0.025f;paint.color=0xffffdc64.toInt()
+            canvas.drawRect(scale*0.045f,scale*0.045f,output.width-scale*0.045f,output.height-scale*0.045f,paint)
+            paint.style=Paint.Style.FILL
+            for(i in 0..7){
+                paint.color=if(i%2==0)0xff6ce3ff.toInt() else 0xffffdc64.toInt()
+                canvas.drawCircle(scale*0.09f+i*(output.width-scale*0.18f)/7,scale*0.09f,scale*0.018f,paint)
+            }
+        }
+        if(branding.isNotEmpty()){
+            paint.style=Paint.Style.FILL;paint.color=0xcc000000.toInt()
+            canvas.drawRect(0f,output.height-scale*0.13f,output.width.toFloat(),output.height.toFloat(),paint)
+            paint.color=Color.WHITE;paint.textAlign=Paint.Align.CENTER;paint.textSize=scale*0.065f;paint.typeface=Typeface.DEFAULT_BOLD
+            while(paint.measureText(branding)>output.width*0.9f&&paint.textSize>8)paint.textSize*=0.9f
+            canvas.drawText(branding,output.width/2f,output.height-scale*0.045f,paint)
+        }
+        return output
+    }
+    internal fun control(control:Control):MediaResult {
+        val s=session ?: return MediaResult(Surface.OTHER,"Photo Booth is closed")
+        val runtime=host ?: return MediaResult(Surface.OTHER,"Photo Booth is closed")
+        if(!runtime.isCurrent(s)||!resumed||s.preview)return MediaResult(Surface.OTHER,"Photo Booth is not active")
+        if(busy)return MediaResult(Surface.READY,"Photo in progress",completed=true)
+        if(control!=Control.LIKE){
+            val effects=s.profile.photo.effects
+            effectIndex=(effectIndex+if(control==Control.NEXT)1 else effects.size-1)%effects.size
+            effect=effects[effectIndex];latest=null
+            title.text=s.profile.title+"  •  "+effect.label
+            return MediaResult(Surface.READY,effect.label,dispatched=true,completed=true)
+        }
+        if(!runtime.canCapture())return MediaResult(Surface.READY,"Photo library full or saving. Check Reeler.",completed=true)
+        if(latest==null)return MediaResult(Surface.READY,"Wait for the camera frame",completed=true)
+        busy=true;val gen=generation
+        fun count(n:Int){
+            if(generation!=gen||!resumed||!runtime.isCurrent(s)){busy=false;return}
+            if(n>0){message.text=n.toString();main.postDelayed({count(n-1)},1000);return}
+            val bitmap=latest
+            if(bitmap==null){busy=false;message.text="No camera frame";return}
+            frozen=true;imageView.setImageBitmap(bitmap);message.text="Saving photo"
+            if(s.profile.photo.shutter)runCatching {
+                if(sound==null)sound=MediaActionSound().apply{load(MediaActionSound.SHUTTER_CLICK)}
+                sound?.play(MediaActionSound.SHUTTER_CLICK)
+            }
+            runtime.save(s,bitmap){status->
+                if(generation==gen&&resumed){
+                    message.text=status
+                    main.postDelayed({if(generation==gen&&resumed){busy=false;frozen=false;message.text="";latest?.let(imageView::setImageBitmap)}},1800)
+                }
+            }
+        }
+        count(s.profile.photo.countdown)
+        return MediaResult(Surface.READY,"Photo countdown started",dispatched=true,completed=true)
+    }
+    private fun stopCamera(){
+        generation++;busy=false;frozen=false;latest=null
+        if(::imageView.isInitialized)imageView.setImageDrawable(null)
+        runCatching{captureSession?.close()};captureSession=null
+        runCatching{camera?.close()};camera=null
+        runCatching{reader?.close()};reader=null
+        cameraThread?.quitSafely();cameraThread=null
+    }
+}

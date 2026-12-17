@@ -190,6 +190,30 @@ class MrrClient(
             if (error != null) log("MRR message not confirmed: $error")
         }
     }
+    /** Capture uploads require a delivery result. Never retry an ambiguous
+     * acknowledgment or move a pending photo to a different connection. */
+    fun sendConfirmed(text:String,done:(String?)->Unit):Boolean {
+        val client=socket ?: return false
+        if(!ready||!client.connected())return false
+        val epoch=connectionEpoch
+        var finished=false
+        fun finish(error:String?) {
+            if(finished)return
+            finished=true
+            done(if(socket!==client||connectionEpoch!=epoch)"Connection changed; delivery uncertain" else error)
+        }
+        executor.schedule({finish("Chat acknowledgment timed out")},8,TimeUnit.SECONDS)
+        try {
+            client.emit("chat:send",JSONObject().put("text",text).put("bot",true),Ack { args->
+                executor.execute {
+                    val response=args.getOrNull(0) as? JSONObject
+                    val error=response?.optString("error","")?.takeIf { it.isNotBlank()&&it!="null" }
+                    finish(error)
+                }
+            })
+        } catch(e:Exception) { finish("Chat send failed") }
+        return true
+    }
     private fun resetSession() {
         ready = false
         session = null

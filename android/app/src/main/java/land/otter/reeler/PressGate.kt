@@ -32,5 +32,11 @@ class PressGate {
         lastDispatch = now
         return value
     }
+    /** Only restore a request when the runtime explicitly says that no
+     * action started. Never replace a newer pending physical request. */
+    fun restore(request:Request,now:Long):Boolean {
+        if(pending!=null||now>=request.expires)return false
+        pending=request;return true
+    }
     fun reset() { pending = null; edges.clear(); lastDispatch = -1000L }
 }

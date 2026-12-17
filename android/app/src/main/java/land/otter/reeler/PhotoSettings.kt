@@ -1,0 +1,48 @@
+package land.otter.reeler
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class ActivityKind { EXTERNAL, PHOTO_BOOTH }
+enum class PhotoEffect(val label:String) {
+    NORMAL("Normal"), MONO("Black and white"), SEPIA("Sepia"), FISHEYE("Fisheye"),
+    PIXEL("Pixelated"), THERMAL("Thermal"), CARTOON("Cartoon"), FRAME("Party frame")
+}
+data class PhotoSettings(
+    val camera:String="front",
+    val effects:List<PhotoEffect> = PhotoEffect.entries.toList(),
+    val countdown:Int=3,
+    val quality:Int=85,
+    val branding:String="",
+    val shutter:Boolean=true,
+    val sharing:Boolean=false,
+    val provider:String="imgbb",
+    val apiKey:String="",
+    val expiration:Int=86400
+) {
+    init {
+        require(camera in setOf("front","back")) { "Choose a front or rear camera" }
+        require(effects.isNotEmpty() && effects.distinct().size==effects.size) { "Choose at least one unique effect" }
+        require(countdown in 0..10) { "Countdown must be 0 to 10 seconds" }
+        require(quality in 50..100) { "JPEG quality must be 50 to 100" }
+        require(branding.length<=60 && branding.none(Char::isISOControl)) { "Invalid photo branding" }
+        require(provider=="imgbb") { "Unsupported photo hosting provider" }
+        require(apiKey.length<=128 && apiKey.all { it.isLetterOrDigit() || it=='-' || it=='_' }) { "Invalid hosting API key" }
+        require(!sharing || apiKey.isNotBlank()) { "Enter a hosting API key before enabling sharing" }
+        require(expiration==0 || expiration in 60..15552000) { "Image expiration must be permanent or 60 to 15552000 seconds" }
+    }
+    fun json()=JSONObject().put("camera",camera).put("effects",JSONArray(effects.map { it.name }))
+        .put("countdown",countdown).put("quality",quality).put("branding",branding).put("shutter",shutter)
+        .put("sharing",sharing).put("provider",provider).put("apiKey",apiKey).put("expiration",expiration)
+    companion object {
+        fun parse(j:JSONObject?):PhotoSettings {
+            if(j==null)return PhotoSettings()
+            val raw=j.optJSONArray("effects")
+            return PhotoSettings(j.optString("camera","front"),
+                if(raw==null)PhotoEffect.entries.toList() else (0 until raw.length()).map { PhotoEffect.valueOf(raw.getString(it)) },
+                j.optInt("countdown",3),j.optInt("quality",85),j.optString("branding"),
+                j.optBoolean("shutter",true),j.optBoolean("sharing",false),j.optString("provider","imgbb"),
+                j.optString("apiKey"),j.optInt("expiration",86400))
+        }
+    }
+}

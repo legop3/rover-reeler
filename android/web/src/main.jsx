@@ -61,9 +61,11 @@ function Overview({ s, rootCheck, checking, operate, busy, online }) {
       <Muted>{s.station.accessibility ? 'Media accessibility connected' : 'Waiting for media accessibility. Check root.'}</Muted>
       <div className="flex flex-wrap gap-2">
         {s.station.maintenance
-          ? <Button disabled={busy || !online || !s.root || !s.station.accessibility || s.station.bindings.some(b => !b.binding) || !s.station.available.some(m => m.id === s.station.activity && m.available)} onClick={() => operate('resume')}>Resume appliance</Button>
+          ? <Button disabled={busy || !online || !s.root || !(s.station.canResume ?? (s.station.accessibility && !s.station.bindings.some(b => !b.binding) && s.station.available.some(m => m.id === s.station.activity && m.available)))} onClick={() => operate('resume')}>Resume appliance</Button>
           : <Button disabled={busy || !online} onClick={() => operate('maintenance')}>Enter maintenance</Button>}
       </div>
+      {s.station.lastAction&&<p className="text-sm">Last physical action: {s.station.lastAction.control} · {s.station.lastAction.state}: {s.station.lastAction.message}</p>}
+      {s.station.pendingControl&&<Muted>Waiting to execute {s.station.pendingControl}.</Muted>}
       <Muted>Maintenance releases controller grabs and stops automatic foreground and display management.</Muted>
       <Muted>{s.station.stats}</Muted>
     </Card>}
@@ -160,7 +162,9 @@ function Controller({ s, operate, busy, online }) {
   </>;
 }
 const controls = [['startup','Startup navigation'],['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
-const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,readyTarget:'',startup:[],buttons:{},sounds:{}});
+const photoEffects=[['NORMAL','Normal'],['MONO','Black and white'],['SEPIA','Sepia'],['FISHEYE','Fisheye'],['PIXEL','Pixelated'],['THERMAL','Thermal'],['CARTOON','Cartoon'],['FRAME','Party frame']];
+const newPhoto = () => ({camera:'front',effects:photoEffects.map(([key])=>key),countdown:3,quality:85,branding:'',shutter:true,sharing:false,provider:'imgbb',apiKey:'',expiration:86400});
+const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,kind:'EXTERNAL',photo:newPhoto(),readyTarget:'',startup:[],buttons:{},sounds:{}});
 const delayStep = duration => ({kind:'WAIT',duration});
 const swipeStep=(x,y,toX,toY)=>({kind:'SWIPE',x,y,toX,toY,duration:300});
 const commonActions=[
@@ -374,6 +378,70 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
     <Muted>{localWebView?'Record on the physical phone to open the selected app, prepare its screen and teach a touch. Reeler returns to this editor afterward.':'Remote desktop is independent of appliance operation. Maintenance is only needed for activity configuration.'}</Muted>
   </Card>;
 }
+function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
+  const edit=(key,v)=>onChange({...value,[key]:v});
+  return <>
+    <Card title="Photo Booth">
+      <Muted>Front left changes the effect, front right takes a picture, and side selects the previous effect. No action teaching is required.</Muted>
+      <Field label="Camera"><select className="field-input px-2 py-2" value={value.camera} disabled={disabled} onChange={e=>edit('camera',e.target.value)}>
+        <option value="front">Front camera{capabilities?.front===false?' (unavailable)':''}</option>
+        <option value="back">Rear camera{capabilities?.back===false?' (unavailable)':''}</option>
+      </select></Field>
+      {!capabilities?.permission&&<Muted>After saving, choose Enable camera &amp; preview to grant camera access and see the booth.</Muted>}
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Countdown (seconds)"><Input type="number" min={0} max={10} value={value.countdown} onChange={v=>edit('countdown',Number(v))}/></Field>
+        <Field label="JPEG quality (%)"><Input type="number" min={50} max={100} value={value.quality} onChange={v=>edit('quality',Number(v))}/></Field>
+      </div>
+      <Field label="Optional photo branding"><Input maxLength={60} value={value.branding} onChange={v=>edit('branding',v)} placeholder="Station name or event"/></Field>
+      <Check label="Play shutter sound" checked={value.shutter} onChange={v=>edit('shutter',v)}/>
+      <p className="font-semibold">Available effects</p>
+      <div className="grid grid-cols-2 gap-2">{photoEffects.map(([key,label])=><Check key={key} label={label} checked={value.effects.includes(key)} onChange={v=>{
+        const next=v?[...value.effects,key]:value.effects.filter(k=>k!==key);if(next.length)edit('effects',next);
+      }}/>)}</div>
+    </Card>
+    <Card title="Photo sharing">
+      <Check label="Upload captured photos and post them in MRR chat" checked={value.sharing} onChange={v=>edit('sharing',v)}/>
+      <Muted>Only photos taken by a physical capture press are saved or uploaded. Uploaded photos are publicly accessible by link. Every captured photo is also retained locally until you delete it.</Muted>
+      {value.sharing&&<>
+        <Field label="Hosting provider"><select className="field-input px-2 py-2" value={value.provider} onChange={e=>edit('provider',e.target.value)}><option value="imgbb">ImgBB</option></select></Field>
+        <p className="text-sm">Get an API key from <a href="https://api.imgbb.com/" target="_blank" rel="noreferrer">api.imgbb.com</a>.</p>
+        <Field label="ImgBB API key"><Input type="password" autoComplete="off" maxLength={128} value={value.apiKey} onChange={v=>edit('apiKey',v)}/></Field>
+        <Field label="Hosted image lifetime"><select className="field-input px-2 py-2" value={value.expiration} onChange={e=>edit('expiration',Number(e.target.value))}>
+          {[[3600,'1 hour'],[86400,'1 day'],[604800,'7 days'],[2592000,'30 days'],[15552000,'180 days'],[0,'No automatic expiry']].map(([v,label])=><option key={v} value={v}>{label}</option>)}
+        </select></Field>
+        {!value.apiKey&&<Muted>Enter an API key before saving with sharing enabled.</Muted>}
+      </>}
+    </Card>
+  </>;
+}
+function PhotoGallery({s,operate,busy,online}) {
+  const [deleting,setDeleting]=useState(null),[retrying,setRetrying]=useState(null);
+  const photos=s?.photos;
+  if(!photos)return null;
+  const items=photos.items||[];
+  const canEdit=online&&!busy;
+  const status={LOCAL:'Local only',QUEUED:'Waiting to upload',UPLOADING:'Uploading',UPLOADED:'Waiting for chat',POSTING:'Posting to chat',SHARED:'Shared',FAILED:'Failed',UNCERTAIN:'Check delivery'};
+  return <Card title="Captured photos" meta={items.length+' / '+photos.maxPhotos}>
+    <Muted>{(photos.bytes/1048576).toFixed(1)} / {(photos.maxBytes/1048576).toFixed(0)} MB. Local photos are never evicted automatically.{!photos.canCapture?' Library full or storage unavailable. Download and remove photos to continue.':''}</Muted>
+    {!items.length&&<Muted>No photos captured yet.</Muted>}
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      {items.map(photo=><div className="border border-neutral-700 rounded p-2 space-y-2" key={photo.id}>
+        <a href={'/api/photos/'+photo.id+'.jpg'} target="_blank" rel="noreferrer"><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={'/api/photos/'+photo.id+'.jpg'}/></a>
+        <p className="text-sm">{photo.title} · {new Date(photo.created).toLocaleString()}</p>
+        <p className="font-semibold">{status[photo.state]||photo.state}</p>
+        {photo.detail&&<Muted>{photo.detail}</Muted>}
+        {photo.url&&<a className="text-sm break-all" href={photo.url} target="_blank" rel="noreferrer">Hosted image</a>}
+        <div className="flex flex-wrap gap-2">
+          <a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg'} download={'reeler-'+photo.id+'.jpg'}>Download</a>
+          {['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>Share / retry</Button>}
+          {!['UPLOADING','POSTING'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setDeleting(photo.id)}>Delete local copy</Button>}
+        </div>
+        {retrying===photo.id&&<div className="space-y-2"><Muted>Share to the currently configured MRR server using this activity's hosting settings. If delivery was uncertain, check the host and chat first; a retry could post a duplicate.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('retryPhoto',{id:photo.id}))setRetrying(null);}}>Confirm share</Button> <Button onClick={()=>setRetrying(null)}>Cancel</Button></div>}
+        {deleting===photo.id&&<div className="space-y-2"><Muted>Delete this local photo permanently? Hosted copies are not removed.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('deletePhoto',{id:photo.id}))setDeleting(null);}}>Confirm deletion</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
+      </div>)}
+    </div>
+  </Card>;
+}
 function Activities({s, operate, busy, online}) {
   const station=s?.station;
   const [editing,setEditing]=useState(null),[profile,setProfile]=useState(null),[deleting,setDeleting]=useState(null);
@@ -404,12 +472,13 @@ function Activities({s, operate, busy, online}) {
     }catch(e){setTestResult({key,message:e.message});}
     finally{setTesting('');}
   }
-  const recorded=profile&&Object.values(profile.buttons).some(list=>list.some(step=>step.kind!=='WAIT'));
+  const native=profile?.kind==='PHOTO_BOOTH';
+  const recorded=profile&&(native||Object.values(profile.buttons).some(list=>list.some(step=>step.kind!=='WAIT')));
   async function save(e){
     e.preventDefault();
     if(!canEdit||!profile)return;
-    const {id,title,packageId,enabled,readyTarget,startup,buttons,sounds}=profile;
-    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled:enabled&&!!recorded,readyTarget,startup,buttons,sounds}});
+    const {id,title,packageId,enabled,readyTarget,startup,buttons,sounds,kind,photo}=profile;
+    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled:enabled&&!!recorded,readyTarget,startup,buttons,sounds,kind,photo:native?photo:undefined}});
     if(ok){setProfile(null);setTeaching('');setEditing(null);}
   }
   function chooseApp(packageId){
@@ -428,22 +497,25 @@ function Activities({s, operate, busy, online}) {
       <div className="flex flex-wrap gap-2">
         {!station.maintenance&&<Button disabled={locked} onClick={()=>operate('maintenance')}>Enter maintenance</Button>}
         <Button disabled={!canEdit||profile!==null} onClick={()=>start(null)}>Add activity</Button>
+        <Button disabled={!canEdit||profile!==null} onClick={()=>{start(null);setProfile({...newProfile(),kind:"PHOTO_BOOTH",id:profiles.some(p=>p.id==="photo")?"": "photo",title:"Photo Booth",enabled:true});}}>Add Photo Booth</Button>
       </div>
     </Card>
     {profile!==null&&<>
       <Card title={editing?'Edit activity':'Create activity'}>
+        {!native&&<>
         <Field label="Find installed app"><Input value={appSearch} onChange={setAppSearch} placeholder="Search apps"/></Field>
         <Field label="Android app"><select className="field-input px-2 py-2" value={profile.packageId} disabled={!canEdit}
           onChange={e=>chooseApp(e.target.value)}>
           <option value="">Choose an app</option>
           {profile.packageId&&!apps.some(a=>a.packageId===profile.packageId)&&<option value={profile.packageId}>{profile.packageId} (unavailable)</option>}
           {apps.filter(a=>a.packageId===profile.packageId||(a.label+' '+a.packageId).toLowerCase().includes(appSearch.toLowerCase())).map(a=><option key={a.packageId} value={a.packageId}>{a.label}</option>)}
-        </select></Field>
+        </select></Field></>}
         <Field label="Activity name"><Input value={profile.title} maxLength={60} onChange={v=>change('title',v)}/></Field>
         <Field label="Chat command"><Input value={profile.id} maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
         <Muted>{s.config.command} {profile.id||'activity'}</Muted>
       </Card>
-      {profile.packageId&&<>
+      {native&&<PhotoBoothSettings value={profile.photo||newPhoto()} onChange={v=>change("photo",v)} capabilities={station.photoBooth} disabled={!canEdit}/>}
+      {!native&&profile.packageId&&<>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start"><div id="teach-actions" className="space-y-3"><Card title="Activity actions">
           <Muted>Choose a button. Select actual UI elements on the live screen or add gestures and navigation actions. Test before saving.</Muted>
           <div className="flex flex-wrap gap-2">
@@ -491,7 +563,7 @@ function Activities({s, operate, busy, online}) {
           <Check label="Enable for rover use and MRR chat" checked={profile.enabled} onChange={v=>change('enabled',v&&!!recorded)}/>
           {!recorded&&<Muted>Teach at least one physical button before enabling this activity.</Muted>}
           <div className="flex gap-2">
-            <Button type="submit" disabled={!canEdit||!profile.packageId||!profile.id||!profile.title}>Save activity</Button>
+            <Button type="submit" disabled={!canEdit||(!native&&!profile.packageId)||!profile.id||!profile.title||(native&&profile.photo.sharing&&!profile.photo.apiKey)}>Save activity</Button>
             <Button disabled={phoneBusy||!!testing} onClick={()=>{setProfile(null);setEditing(null);setTeaching('');}}>Cancel</Button>
           </div>
         </Card>
@@ -500,19 +572,19 @@ function Activities({s, operate, busy, online}) {
     {profiles.map(m=><Card key={m.id} title={m.title} meta={!m.enabled?'Disabled':!m.installed?'App unavailable':!m.available?'Setup required':m.id===station.activity?'Selected':'Available'}>
       <p>{m.appLabel||m.packageId||'No app selected'}</p>
       <Muted>Chat: {s.config.command} {m.id}</Muted>
-      {!m.installed&&<Muted>Choose the installed app using Edit activity.</Muted>}
-      {m.enabled&&!m.available&&m.installed&&<Muted>Teach at least one physical button before selecting this activity.</Muted>}
+      {m.enabled&&!m.available&&<Muted>{m.unavailableReason||(!m.installed?"Choose an installed app using Edit activity.":"Teach at least one physical button before selecting this activity.")}</Muted>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={locked||!m.available||station.activity===m.id} onClick={()=>operate('select',{activity:m.id})}>{station.activity===m.id?'Selected':'Select activity'}</Button>
         <Button disabled={!canEdit||profile!==null} onClick={()=>start(m)}>Edit activity</Button>
-        <Button disabled={!canEdit||!s.root||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>Open app for setup</Button>
-        <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
-        <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>{m.kind==="PHOTO_BOOTH"?(station.photoBooth?.permission?"Preview Photo Booth":"Enable camera & preview"):"Open app for setup"}</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed||(m.kind!=="PHOTO_BOOTH"&&!station.accessibility)} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed||(m.kind!=="PHOTO_BOOTH"&&!station.accessibility)} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
         <Button disabled={!canEdit||profile!==null} onClick={()=>setDeleting(m.id)}>Remove activity</Button>
       </div>
       {deleting===m.id&&<div><p>Remove this profile? The Android app is not uninstalled.</p><Button disabled={!canEdit} onClick={async()=>{if(await operate('deleteProfile',{activity:m.id}))setDeleting(null);}}>Confirm removal</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
       {station.setupProfile===m.id&&station.setupStatus&&<p role="status">{station.setupStatus}</p>}
     </Card>)}
+    <PhotoGallery s={s} operate={operate} busy={busy} online={online}/>
   </>;
 }
 function RemoteDesktop({s,operate,busy,online}) {

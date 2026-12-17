@@ -14,8 +14,10 @@ internal object ChatPresentation {
         StepKind.KEY -> when(step.key){4->"Back";19->"Up";20->"Down";21->"Left";22->"Right";23,66->"Select";62->"Space";85->"Play/pause";87->"Next track";88->"Previous track";126->"Play";127->"Pause";else->"Media key"}
     }
     fun controls(profile:ActivityProfile):String=Control.entries.joinToString(" · "){control->
-        val steps=profile.buttons[control].orEmpty()
-        "${control.label}: "+steps.joinToString(" → ",transform=::describe).ifBlank { "Not assigned" }
+        val description=if(profile.kind==ActivityKind.PHOTO_BOOTH)when(control){
+            Control.NEXT->"Next effect";Control.LIKE->"Take photo";Control.PREVIOUS->"Previous effect"
+        } else profile.buttons[control].orEmpty().joinToString(" → ",transform=::describe).ifBlank { "Not assigned" }
+        "${control.label}: $description"
     }
     fun modes(prefix:String,activities:List<ChatActivity>,selected:String):String {
         if(activities.none { it.profile.enabled })return "No activities are enabled. Ask the station operator to configure one."
@@ -27,7 +29,7 @@ internal object ChatPresentation {
     }
     fun help(prefix:String,profile:ActivityProfile,status:String,activities:List<ChatActivity>):String =
         "Rover Reeler: drive up to the phone and use its three physical buttons.\n"+
-        status+"\n"+(if(profile.packageId.isNotBlank())controls(profile)+"\n" else "")+
+        status+"\n"+(if(profile.packageId.isNotBlank()||profile.kind!=ActivityKind.EXTERNAL)controls(profile)+"\n" else "")+
         modes(prefix,activities,profile.id)+"\n"+
         "$prefix status - availability and battery\n$prefix stats - station usage\n$prefix help - this guide"
     fun readyMessage(title:String,activeControls:Int):String = if(activeControls==3)
