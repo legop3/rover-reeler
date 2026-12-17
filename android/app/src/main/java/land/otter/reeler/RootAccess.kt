@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ComponentName
 import android.util.Base64
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.util.concurrent.ArrayBlockingQueue
@@ -160,16 +159,6 @@ class RootAccess(private val context: Context) : AutoCloseable {
                 .setPackage(profile.packageId),0).firstOrNull()?.activityInfo?.let { ComponentName(it.packageName,it.name) }
             ?: return Result(false,"No launchable activity found for ${profile.title}")
         return execute("launch ${component.flattenToString()}")
-    }
-    fun screenshot(): ByteArray {
-        val reply=request("snapshot",20)
-        check(reply.code==0) { "Android screen capture failed (${reply.code})" }
-        val out=ByteArrayOutputStream()
-        for(row in reply.rows){
-            out.write(Base64.decode(row,Base64.DEFAULT))
-            check(out.size()<=12*1024*1024) { "Screen capture exceeds limit" }
-        }
-        return out.toByteArray()
     }
     fun tap(x:Int,y:Int)=execute("tap $x $y")
     fun swipe(x:Int,y:Int,toX:Int,toY:Int,ms:Int)=execute("swipe $x $y $toX $toY $ms")

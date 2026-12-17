@@ -180,12 +180,15 @@ function stepName(step) {
  * coordinates are derived from the rendered phone image, never typed. */
 function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,limitReached=false}) {
   const [working,setWorking]=useState(false),[message,setMessage]=useState('');
-  const [started,setStarted]=useState(true),[stream,setStream]=useState(0),[videoStatus,setVideoStatus]=useState('Connecting');
+  const localWebView=/; wv\)/.test(navigator.userAgent);
+  const [started,setStarted]=useState(!localWebView),[stream,setStream]=useState(0),[videoStatus,setVideoStatus]=useState('Connecting');
+  const [visible,setVisible]=useState(!document.hidden);
   const video=useRef(null),pointer=useRef(null),manual=useRef(false),alive=useRef(false);
   const [text,setText]=useState(''),[key,setKey]=useState(66),[semantic,setSemantic]=useState(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  useEffect(()=>{const update=()=>setVisible(!document.hidden);document.addEventListener('visibilitychange',update);return()=>document.removeEventListener('visibilitychange',update);},[]);
   useEffect(()=>{
-    if(!enabled||!started)return;
+    if(!enabled||!started||!visible)return;
     let live=true,controller,muxer,retry;
     const cleanup=()=>{
       controller?.abort();muxer?.destroy();muxer=null;pointer.current=null;
@@ -226,7 +229,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,limitReac
     }
     connect();
     return()=>{live=false;clearTimeout(retry);cleanup();setStream(0);};
-  },[enabled,started]);
+  },[enabled,started,visible]);
   async function operation(body,after){
     if(!enabled||manual.current)return;
     manual.current=true;setWorking(true);setMessage('');
@@ -366,7 +369,7 @@ function Activities({s, operate, busy, online}) {
         <Muted>{s.config.command} {profile.id||'activity'}</Muted>
       </Card>
       {profile.packageId&&<>
-        <Card title="Teach the activity">
+        <div id="teach-actions"><Card title="Teach the activity">
           <Muted>Open the app and navigate normally. Select what you want to teach, then demonstrate it on the live phone screen below.</Muted>
           <div className="flex flex-wrap gap-2">
             <Button aria-pressed={!teaching} onClick={()=>setTeaching('')}>Navigate normally</Button>
@@ -374,12 +377,12 @@ function Activities({s, operate, busy, online}) {
             <Button aria-pressed={teaching==='ready'} onClick={()=>setTeaching('ready')}>Teach ready screen</Button>
             {controls.slice(1).map(([key,label])=><Button key={key} aria-pressed={teaching===key} onClick={()=>setTeaching(key)}>Teach {label.toLowerCase()}</Button>)}
           </div>
-          <p className="font-semibold">{teaching==='ready'?'Learning ready screen':controls.find(([key])=>key===teaching)?.[1]||'Human navigation'}</p>
+          <p className="font-semibold">{teaching==='ready'?'Learning ready screen':teaching?'Adding actions to '+controls.find(([key])=>key===teaching)?.[1]:'Human navigation'}</p>
           {teaching==='startup'&&<Muted>Demonstrate only the navigation needed to reach the activity, not its recreational button actions.</Muted>}
           {teaching&&teaching!=='ready'&&<><p role="status">{steps(teaching).length} of 5 actions recorded</p>
             <div className="flex flex-wrap gap-2">{commonActions.map(([label,step])=><Button key={label}
               disabled={steps(teaching).length>=5||!canEdit} onClick={()=>addStep(step)}>Add {label.toLowerCase()}</Button>)}</div></>}
-        </Card>
+        </Card></div>
         <PhoneScreen key={profile.packageId} enabled={online&&s.root&&station.maintenance} packageId={profile.packageId}
           teaching={teaching} limitReached={!!teaching&&teaching!=='ready'&&steps(teaching).length>=5}
           onTeach={addStep} onReady={target=>{change('readyTarget',target);setTeaching('');}}/>
@@ -390,7 +393,7 @@ function Activities({s, operate, busy, online}) {
         {controls.map(([key,label])=><Card title={label} key={key} meta={steps(key).length+' steps'}>
           {steps(key).length===0&&<Muted>{key==='startup'?'No extra navigation needed':'Not taught yet'}</Muted>}
           <div className="flex flex-wrap gap-2">
-            <Button aria-pressed={teaching===key} onClick={()=>setTeaching(key)}>Add action to {label.toLowerCase()}</Button>
+            <Button aria-pressed={teaching===key} onClick={()=>{setTeaching(key);document.getElementById('teach-actions')?.scrollIntoView({block:'start'});}}>Add action to {label.toLowerCase()}</Button>
             <Button disabled={!canEdit||!!testing||!steps(key).length||!s.root||!station.accessibility}
               onClick={()=>testAction(key)}>{testing===key?'Testing…':'Test '+label.toLowerCase()}</Button>
           </div>

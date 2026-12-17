@@ -47,6 +47,10 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         let value;
         if(data.operation==='openApp'){
           assert.equal(data.packageId,'org.example.arcade'); launches++; value={message:'App opened'};
+        } else if(data.operation==='testAction'){
+          assert.equal(data.packageId,'org.example.arcade');
+          assert.deepEqual(data.steps.map(s=>s.kind),['TAP','SWIPE']);
+          value={message:'Test action completed'};
         } else if(data.operation==='teach'){
           assert.equal(data.packageId,'org.example.arcade');
           assert.ok(data.stream>0 && data.stream<=captures);
@@ -73,8 +77,9 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
         }
         if(data.operation==='saveProfile'){
           assert.equal(data.profile.packageId,'org.example.arcade');
-          assert.equal(data.profile.buttons.NEXT[0].kind,'CLICK');
-          assert.equal(data.profile.buttons.NEXT[0].target,'id:arcade_control');
+          assert.equal(data.profile.buttons.NEXT[0].kind,'TAP');
+          assert.equal(data.profile.buttons.NEXT[1].kind,'SWIPE');
+          assert.equal(data.profile.buttons.NEXT[1].toY,20);
           assert.equal(data.profile.enabled,true);
           assert.equal(taught,1);
           state.station.available.push({...data.profile,installed:true,available:true});
@@ -124,10 +129,16 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     const preview=page.locator('video[aria-label="Live phone screen"]');
     await preview.waitFor();
     await page.waitForFunction(()=>document.querySelector('video[aria-label="Live phone screen"]')?.videoWidth>0);
+    const startTime=await preview.evaluate(v=>v.currentTime);
+    await page.waitForFunction(t=>document.querySelector('video[aria-label="Live phone screen"]').currentTime>t+0.2,startTime);
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
     await preview.click();
     await page.getByText('1. Tap',{exact:true}).waitFor();
     assert.equal(taught,1);
+    await page.getByRole('button',{name:'Add swipe up',exact:true}).click();
+    await page.getByText('2. Swipe up',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Test front left',exact:true}).click();
+    await page.getByText('Test action completed',{exact:true}).first().waitFor();
     await page.getByLabel('Enable for rover use and MRR chat').check();
     await page.getByRole('button',{name:'Stop preview',exact:true}).click();
     await page.getByRole('button',{name:'Save activity',exact:true}).click();

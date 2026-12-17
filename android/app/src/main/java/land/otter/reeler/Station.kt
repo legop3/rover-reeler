@@ -84,7 +84,6 @@ class Station(
         val size=screenSize()
         return root.startVideo(size.x,size.y).also { video=it }
     }
-    private var desktopOperation:String?=null
     private fun setupBusy()=workerBusy
     private fun refreshApps() {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -173,7 +172,6 @@ class Station(
             ScreenGesture.parse(j,stream.width,stream.height)
         } else null
         val token=epoch
-        desktopOperation=operation
         workerBusy=true
         worker.execute {
             val allowed={ !closed && epoch==token }
@@ -255,7 +253,7 @@ class Station(
                 }.also { check(allowed()) { "Maintenance ended" } }
             }
             enqueue {
-                workerBusy=false; desktopOperation=null
+                workerBusy=false
                 if(epoch!=token) result.completeExceptionally(IllegalStateException("Maintenance ended"))
                 else response.onSuccess { value ->
                     result.complete(value)
@@ -447,6 +445,10 @@ class Station(
     fun tick() {
         if (closed || !initialized) return
         val t = now(); scan(t)
+        video?.takeIf { it.active }?.let { stream ->
+            val size=screenSize()
+            if(!maintenance || !rootOk() || !power.isInteractive || size.x!=stream.width || size.y!=stream.height) stream.close()
+        }
         if(t >= nextAppScan) { refreshApps(); changed() }
         if (learning?.let { t >= it.until } == true) { learning = null; learnStatus = "Learning timed out"; releaseCaptures(); changed() }
         if (testUntil != 0L && t >= testUntil) { testUntil = 0; releaseCaptures(); learnStatus = "Test ended"; changed() }

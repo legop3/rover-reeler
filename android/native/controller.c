@@ -138,8 +138,8 @@ static void input_event(struct grab *g) {
 // Spawn only a fixed operation, never an arbitrary user-supplied shell line.
 // Timeout and parent EOF keep device grabs from surviving a dead application.
 // Child output is multiplexed into request rows, never into protocol commands.
-// Binary screenshot chunks are individually base64 encoded, so partial reads
-// need no special framing. Standard Android screencap respects secure surfaces.
+// Video chunks are individually base64 encoded on the private broker pipe.
+// Standard Android screenrecord respects secure surfaces.
 static void emit_binary(char type,unsigned req,const unsigned char *data,size_t n) {
     static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     char out[4097]; size_t j=0;
@@ -156,7 +156,11 @@ static int64_t milliseconds(void) {
     if(clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
-static int run(unsigned req,char *const argv[],int binary) {
+static int video_fd=-1;
+static pid_t video_pid=-1;
+static unsigned video_token=0;
+static void pump_video(void);
+static int run(unsigned req,char *const argv[]) {
     int pipefd[2];
     if(pipe(pipefd)) return 1;
     fcntl(pipefd[0],F_SETFD,FD_CLOEXEC);
@@ -167,20 +171,20 @@ static int run(unsigned req,char *const argv[],int binary) {
         close(pipefd[0]);
         int null=open("/dev/null",O_RDWR);
         if(null<0) _exit(126);
-        dup2(null,0); dup2(pipefd[1],1); dup2(binary?null:pipefd[1],2);
+        dup2(null,0); dup2(pipefd[1],1); dup2(pipefd[1],2);
         if(null>2) close(null);
         if(pipefd[1]>2) close(pipefd[1]);
         execv(argv[0],argv);
-        if(!binary) perror(argv[0]);
+        perror(argv[0]);
         _exit(127);
     }
     close(pipefd[1]);
     int flags=fcntl(pipefd[0],F_GETFL,0);
     if(flags>=0) fcntl(pipefd[0],F_SETFL,flags|O_NONBLOCK);
     int status=0, finished=0, eof=0, failed=0;
-    size_t bytes=0, used=0;
+    size_t used=0;
     char diagnostic[2049]={0};
-    int64_t deadline=milliseconds()+(binary?10000:7000);
+    int64_t deadline=milliseconds()+7000;
     while(!finished||!eof){
         if(milliseconds()>=deadline){failed=1;break;}
         if(!finished){
@@ -188,21 +192,18 @@ static int run(unsigned req,char *const argv[],int binary) {
             if(w==pid) finished=1;
             else if(w<0&&errno!=EINTR){failed=1;break;}
         }
-        struct pollfd fds[2]={{eof?-1:pipefd[0],POLLIN,0},{STDIN_FILENO,0,0}};
-        int n=poll(fds,2,50);
+        struct pollfd fds[3]={{eof?-1:pipefd[0],POLLIN,0},{STDIN_FILENO,0,0},{video_fd,POLLIN,0}};
+        int n=poll(fds,3,50);
         if(n<0){if(errno==EINTR)continue;failed=1;break;}
         if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)){failed=1;break;}
+        if(video_fd>=0 && fds[2].revents&(POLLIN|POLLHUP|POLLERR|POLLNVAL)) pump_video();
         if(fds[0].revents&(POLLIN|POLLHUP|POLLERR)){
             unsigned char buffer[3072];
             ssize_t count=read(pipefd[0],buffer,sizeof(buffer));
             if(count==0)eof=1;
             else if(count<0){if(errno!=EINTR&&errno!=EAGAIN){failed=1;break;}}
             else {
-                bytes+=(size_t)count;
-                if(binary){
-                    if(bytes>12u*1024u*1024u){failed=1;break;}
-                    emit_binary('D',req,buffer,(size_t)count);
-                } else for(ssize_t i=0;i<count&&used<sizeof(diagnostic)-1;i++){
+                for(ssize_t i=0;i<count&&used<sizeof(diagnostic)-1;i++){
                     unsigned char ch=buffer[i]; diagnostic[used++]=(ch<32||ch==127)?' ':ch;
                 }
             }
@@ -210,9 +211,9 @@ static int run(unsigned req,char *const argv[],int binary) {
     }
     close(pipefd[0]);
     if(!finished){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}}
-    if(!binary&&used){diagnostic[used]=0;printf("D %u %s\n",req,diagnostic);}
+    if(used){diagnostic[used]=0;printf("D %u %s\n",req,diagnostic);}
     if(failed) {
-        if(!binary)printf("D %u Android operation timed out or was interrupted\n",req);
+        printf("D %u Android operation timed out or was interrupted\n",req);
         return 1;
     }
     return WIFEXITED(status)?WEXITSTATUS(status):1;
@@ -234,9 +235,6 @@ static int integer(const char *s,int min,int max){
 }
 // A single continuous encoder, independent of the command worker. Its pipe
 // is drained by the same broker poll loop; no per-frame process or root grant.
-static int video_fd=-1;
-static pid_t video_pid=-1;
-static unsigned video_token=0;
 static void stop_video(int notify) {
     if(video_fd>=0) close(video_fd);
     video_fd=-1;
@@ -247,6 +245,12 @@ static void stop_video(int notify) {
     video_pid=-1;
     if(notify && video_token) printf("E %u\n",video_token);
     video_token=0;
+}
+static void pump_video(void) {
+    unsigned char buffer[3072];
+    ssize_t count=read(video_fd,buffer,sizeof(buffer));
+    if(count>0) emit_binary('V',video_token,buffer,(size_t)count);
+    else if(count==0 || (errno!=EINTR && errno!=EAGAIN)) stop_video(1);
 }
 static int start_video(unsigned token,const char *width,const char *height) {
     if(!token || !integer(width,16,1920) || !integer(height,16,1920)) return 2;
@@ -290,38 +294,35 @@ static void command(char *line) {
         result=0;
     } else if (!strcmp(op,"screen") && fields==3 && (!strcmp(a,"on")||!strcmp(a,"off"))) {
         char *args[]={"/system/bin/input","keyevent",!strcmp(a,"on")?"224":"223",NULL};
-        result=run(req,args,0);
+        result=run(req,args);
     } else if (!strcmp(op,"launch") && fields==3 && component_ok(a)) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",a,NULL};
-        result=run(req,args,0);
+        result=run(req,args);
     } else if (!strcmp(op,"video") && fields==4 && sscanf(a,"%u",&token)==1) {
         char height[16]={0};
         if(sscanf(line,"%*u %*s %*s %*s %15s",height)==1) result=start_video(token,b,height);
     } else if (!strcmp(op,"stopvideo") && fields==3 && sscanf(a,"%u",&token)==1) {
         if(token==video_token) stop_video(1);
         result=0;
-    } else if (!strcmp(op,"snapshot") && fields==2) {
-        char *args[]={"/system/bin/screencap","-p",NULL};
-        result=run(req,args,1);
     } else if (!strcmp(op,"tap") && fields==4 && integer(a,0,8192)&&integer(b,0,8192)) {
-        char *args[]={"/system/bin/input","tap",a,b,NULL}; result=run(req,args,0);
+        char *args[]={"/system/bin/input","tap",a,b,NULL}; result=run(req,args);
     } else if (!strcmp(op,"swipe") && fields==4) {
         char x[16]={0},y[16]={0},ms[16]={0};
         if(sscanf(line,"%*u %*s %*s %*s %15s %15s %15s",x,y,ms)==3&&
             integer(a,0,8192)&&integer(b,0,8192)&&integer(x,0,8192)&&integer(y,0,8192)&&integer(ms,50,3000)){
-            char *args[]={"/system/bin/input","swipe",a,b,x,y,ms,NULL};result=run(req,args,0);
+            char *args[]={"/system/bin/input","swipe",a,b,x,y,ms,NULL};result=run(req,args);
         }
     } else if (!strcmp(op,"desktopkey") && fields==3 && (!strcmp(a,"3")||!strcmp(a,"4")||!strcmp(a,"187"))) {
-        char *args[]={"/system/bin/input","keyevent",a,NULL};result=run(req,args,0);
+        char *args[]={"/system/bin/input","keyevent",a,NULL};result=run(req,args);
     } else if (!strcmp(op,"key") && fields==3) {
         // A small set of ordinary foreground navigation/media keys.
         const char *keys[]={"4","19","20","21","22","23","62","66","85","86","87","88","126","127",NULL};
         for(int i=0;keys[i];i++) if(!strcmp(a,keys[i])) {
-            char *args[]={"/system/bin/input","keyevent",a,NULL}; result=run(req,args,0); break;
+            char *args[]={"/system/bin/input","keyevent",a,NULL}; result=run(req,args); break;
         }
     } else if (!strcmp(op,"overlay") && fields==2) {
         char *args[]={"/system/bin/cmd","appops","set","land.otter.reeler","SYSTEM_ALERT_WINDOW","allow",NULL};
-        result=run(req,args,0);
+        result=run(req,args);
     } else if (!strcmp(op,"accessibility") && fields==2) {
         char *args[]={"/system/bin/sh","-c",
             "old=$(settings get secure enabled_accessibility_services); "
@@ -330,7 +331,7 @@ static void command(char *line) {
             "else old=\"$old:land.otter.reeler/land.otter.reeler.MediaAccess\"; fi; "
             "settings put secure enabled_accessibility_services \"$old\" || exit 1;; esac; "
             "settings put secure accessibility_enabled 1",NULL};
-        result=run(req,args,0);
+        result=run(req,args);
     }
     printf("R %u %d\n",req,result);
 }
@@ -359,10 +360,7 @@ static int serve(void) {
         }
         if(video_fd>=0 && polled_video==video_token && fds[MAX_GRABS+1].fd==video_fd) {
             if(fds[MAX_GRABS+1].revents & (POLLIN|POLLHUP|POLLERR|POLLNVAL)) {
-                unsigned char buffer[3072];
-                ssize_t count=read(video_fd,buffer,sizeof(buffer));
-                if(count>0) emit_binary('V',video_token,buffer,(size_t)count);
-                else if(count==0 || (errno!=EINTR && errno!=EAGAIN)) stop_video(1);
+                pump_video();
             }
         }
         for(int i=0;i<MAX_GRABS;i++) {
