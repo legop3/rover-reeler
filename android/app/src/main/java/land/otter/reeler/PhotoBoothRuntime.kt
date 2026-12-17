@@ -107,7 +107,7 @@ internal class PhotoBoothRuntime(
     fun canCapture()=!saving.get()
     /** Capture is a deliberate physical-button operation. Once the shutter
      * fires the photo is preserved even if the activity subsequently exits. */
-    fun save(s:Session,bitmap:Bitmap,callback:(String)->Unit) {
+    @Synchronized fun save(s:Session,bitmap:Bitmap,callback:(String)->Unit) {
         if(!isCurrent(s)||s.preview||!saving.compareAndSet(false,true)){callback("Photo capture unavailable");return}
         try {
             io.execute {
@@ -125,7 +125,7 @@ internal class PhotoBoothRuntime(
             }
         }catch(e:Exception){saving.set(false);lastCapture="Photo could not be saved";changed();callback("Photo could not be saved")}
     }
-    override fun deactivate(){
+    @Synchronized override fun deactivate(){
         val old=session;session=null;frameReady=false;error=null
         val activity=view;view=null
         if(old!=null&&activity!=null)main.post { activity.stopSession(old) }

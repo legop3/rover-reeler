@@ -72,6 +72,7 @@ internal class Station(
     private var workerBusy = false
     @Volatile private var epoch = 0L
     @Volatile private var closed = false
+    @Volatile private var updateSuspended=false
     private var ready = false
     private var accepted = 0L
     private var dispatched = 0L
@@ -99,12 +100,12 @@ internal class Station(
     @Suppress("DEPRECATION")
     private fun screenSize()=Point().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(it) }
     @Synchronized fun openVideo(fallback:Boolean=false):RootAccess.VideoStream {
-        check(!closed&&rootOk()) { "Grant root to use the phone screen" }
+        check(!closed&&!updateSuspended&&rootOk()) { "Phone screen unavailable during update or without root" }
         check(power.isInteractive) { "Display asleep. Use Wake screen." }
         video?.close()
         val size=screenSize()
         return root.startVideo(size.x,size.y,fallback).also {
-            if(closed||!rootOk()||!power.isInteractive){it.close();error("Phone screen became unavailable")}
+            if(closed||updateSuspended||!rootOk()||!power.isInteractive){it.close();error("Phone screen became unavailable")}
             video=it
         }
     }
@@ -382,7 +383,7 @@ internal class Station(
             }
         }
     }
-    private fun enabled() = initialized && config().armed && !maintenance && rootOk() &&
+    private fun enabled() = initialized && !updateSuspended && config().armed && !maintenance && rootOk() &&
         config().bindings.size == Control.entries.size && (mode().kind!=ActivityKind.EXTERNAL || MediaAccess.connected != null) && available(mode())
     private fun cancel() {
         epoch++; booth.deactivate(); presses.reset(); ready = false; nextProbe = 0L; retries = 0
@@ -392,6 +393,27 @@ internal class Station(
         initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; wakeForPreparation=!maintenance; lastPhysical = now(); refreshApps(); ble.start(); changed()
     }
     fun configurationChanged() { changed() }
+    fun updateBlocker(automatic:Boolean):String?=when {
+        updateSuspended -> "Update already in progress"
+        workerBusy||desktopBusy||scanning||pending!=null||learning!=null||testUntil>now() -> "Waiting for current controller or phone operation"
+        video?.active==true -> "Close the live phone screen before updating"
+        automatic&&power.isInteractive -> "Waiting for the phone to sleep"
+        !maintenance&&power.isInteractive -> "Enter maintenance or wait for the phone to sleep"
+        else -> null
+    }
+    /** Keep persisted armed/selected state intact across package replacement. */
+    @Synchronized fun suspendForUpdate():Boolean {
+        if(updateBlocker(false)!=null)return false
+        updateSuspended=true;cancel();releaseCaptures()
+        if(lock.isHeld)lock.release()
+        status="Installing Reeler update"
+        return true
+    }
+    fun resumeAfterUpdateFailure(){
+        updateSuspended=false;wakeForPreparation=!maintenance&&power.isInteractive
+        status=if(maintenance)"Paused for maintenance" else "Waiting for physical input"
+        changed()
+    }
     fun pause(reason: String = "Maintenance") {
         maintenance = true; learning = null; testUntil = 0
         cancel(); releaseCaptures(); status = reason
@@ -514,6 +536,7 @@ internal class Station(
         if (!keepAwake && lock.isHeld) lock.release()
     }
     private fun physical(id: String, code: InputCode, received:Long) {
+        if(updateSuspended)return
         val t = now()
         val l = learning
         if (l != null && l.device == id && t < l.until) {
@@ -587,7 +610,7 @@ internal class Station(
     private fun job(work: (() -> Boolean) -> MediaResult, complete: (MediaResult) -> Unit) =
         workerJob(work,{ MediaResult(Surface.UNKNOWN,it.message ?: "Activity operation failed") },complete)
     fun tick() {
-        if (closed || !initialized) return
+        if (closed || !initialized || updateSuspended) return
         val t = now(); ble.tick(t); scan(t)
         video?.takeIf { it.active }?.let { stream ->
             val size=screenSize()
@@ -707,7 +730,7 @@ internal class Station(
             .put("accessibility", MediaAccess.connected != null)
             .put("pendingControl",pending?.control?.label ?: JSONObject.NULL).put("pendingCount",presses.size).put("lastAction",lastAction ?: JSONObject.NULL)
             .put("inputRejected",presses.rejected).put("inputExpired",presses.expired).put("inputOverflow",inputOverflow.get())
-            .put("canResume",rootOk()&&config().bindings.size==Control.entries.size&&available(m)&&(m.kind!=ActivityKind.EXTERNAL||MediaAccess.connected!=null))
+            .put("canResume",!updateSuspended&&rootOk()&&config().bindings.size==Control.entries.size&&available(m)&&(m.kind!=ActivityKind.EXTERNAL||MediaAccess.connected!=null))
             .put("photoBooth",booth.json())
             .put("available", JSONArray(config().profiles.map {
                 it.json().put("installed",installed(it)).put("available",available(it))

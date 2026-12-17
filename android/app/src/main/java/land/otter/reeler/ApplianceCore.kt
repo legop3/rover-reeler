@@ -43,6 +43,8 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         {enqueue { log("Photo Booth captured a photo");publish() }})
     private val station = Station(context, executor, root, { config }, { rootOk && root.alive && configError == null },
         ::persistStation, ::stationChanged, ::stationEvent, mrr::send, booth)
+    private val updater=AppUpdater(context,root,::enqueue,::publish,{config.autoUpdate},
+        ::updateBlocker,::suspendForUpdate,station::resumeAfterUpdateFailure,::log)
     @Volatile private var snapshot = "{}"
     @Volatile private var closed = false
 
@@ -53,25 +55,48 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             station.initialize()
             poll()
             checkRoot()
+            updater.tick()
         }
         executor.scheduleWithFixedDelay({
             try { poll() } catch (e: Exception) { log("Health check failed: ${e.message}"); publish() }
         }, 3, 3, TimeUnit.SECONDS)
         executor.scheduleWithFixedDelay({
-            try { station.tick() } catch (e: Exception) { log("Station operation failed: ${e.message}"); publish() }
-            try { sharing.tick() } catch(e:Exception) { log("Photo sharing operation failed");publish() }
+            if(!updater.installing){
+                try { station.tick() } catch (e: Exception) { log("Station operation failed: ${e.message}"); publish() }
+                try { sharing.tick() } catch(e:Exception) { log("Photo sharing operation failed");publish() }
+            }
+            try { updater.tick() } catch(e:Exception) { log("Update operation failed: ${e.message}");publish() }
         }, 500, 500, TimeUnit.MILLISECONDS)
     }
 
     private fun enqueue(block:()->Unit) { if(!closed)runCatching { executor.execute { if(!closed)block() } } }
+    private fun updateBlocker(automatic:Boolean):String?=when {
+        configError!=null -> "Configuration needs recovery"
+        !rootOk||!root.alive||rootBusy||provisionBusy -> "Waiting for root and Android setup"
+        !battery.plugged&&(battery.percent ?: 0)<20 -> "Connect power or charge the battery above 20%"
+        !booth.canCapture() -> "Waiting for photo saving"
+        sharing.active -> "Waiting for photo sharing"
+        photos.hasVolatilePhotos() -> "Temporary photos need to be saved or shared before restarting"
+        else -> station.updateBlocker(automatic)
+    }
+    private fun suspendForUpdate():Boolean {
+        if(updateBlocker(false)!=null||!station.suspendForUpdate())return false
+        // The camera session is now invalidated; a shutter already in
+        // progress must finish before installing.
+        if(!booth.canCapture()||photos.hasVolatilePhotos()){
+            station.resumeAfterUpdateFailure();return false
+        }
+        return true
+    }
     fun state(): String = snapshot
     internal fun photoSource(id:String)=photos.source(id)
     fun photoPage(offset:Int)=photos.json(offset).toString()
     fun save(raw: String): String {
         val requested = Config.parse(JSONObject(raw))
         return executor.submit<String> {
+            check(!updater.installing) { "Reeler update in progress" }
             check(configError == null) { "Existing configuration needs recovery before it can be changed" }
-            val next = requested.copy(bindings = config.bindings, activity = config.activity, armed = config.armed, profiles = config.profiles)
+            val next = requested.copy(bindings = config.bindings, activity = config.activity, armed = config.armed, profiles = config.profiles, autoUpdate=config.autoUpdate)
             store.save(next)
             config = next
             station.configurationChanged()
@@ -95,15 +120,20 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         if (alert && config.alerts && mrr.ready) mrr.send(message)
     }
     private fun stationChanged() { updateOverlay(); publish() }
-    fun enterMaintenance() { executor.execute { if(!station.maintenance)station.pause() } }
+    fun enterMaintenance() { executor.execute { if(!updater.installing&&!station.maintenance)station.pause() } }
     fun resumeFromOverlay() { executor.execute {
-        runCatching { station.resume() }.onFailure { log(it.message ?: "Could not resume"); publish() }
+        if(!updater.installing)runCatching { station.resume() }.onFailure { log(it.message ?: "Could not resume"); publish() }
     } }
     fun operate(raw: String): String {
         val j = JSONObject(raw)
         return executor.submit<String> {
             check(configError == null) { "Existing configuration needs recovery" }
+            check(!updater.installing) { "Reeler update in progress" }
             when (j.getString("operation")) {
+                "checkUpdate" -> updater.checkNow()
+                "installUpdate" -> { check(rootOk&&root.alive){"Grant root before installing an update"};updater.requestInstall() }
+                "cancelUpdate" -> updater.cancelPending()
+                "autoUpdate" -> { persistStation(config.copy(autoUpdate=j.getBoolean("enabled")));updater.tick() }
                 "maintenance" -> station.pause()
                 "resume" -> station.resume()
                 "select" -> station.select(j.getString("activity"))
@@ -125,14 +155,14 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     // Starting an encoder can take seconds on older phones. It is a
     // bounded HTTP operation, not a task on the serialized appliance core.
     fun openVideo(fallback:Boolean=false):RootAccess.VideoStream {
-        check(!closed&&configError==null) { "Configuration needs recovery" }
+        check(!closed&&!updater.installing&&configError==null) { "Phone screen unavailable during update or configuration recovery" }
         return station.openVideo(fallback)
     }
     fun desktop(raw:String,localEditor:Boolean=false):String {
         val j=JSONObject(raw).put("localEditor",localEditor)
         val result=CompletableFuture<JSONObject>()
         executor.execute {
-            try { check(configError==null) { "Configuration needs recovery" }; station.desktop(j,result) }
+            try { check(!updater.installing&&configError==null) { "Phone unavailable during update or configuration recovery" }; station.desktop(j,result) }
             catch(e:Exception) { result.completeExceptionally(e) }
         }
         val timeout=when {
@@ -145,7 +175,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
 
     fun retryRoot() { executor.execute { checkRoot() } }
     private fun checkRoot() {
-        if (closed || rootBusy || provisionBusy) return
+        if (closed || rootBusy || provisionBusy || updater.installing) return
         rootBusy = true
         rootStatus = "Checking root"
         publish()
@@ -168,7 +198,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     /** Repair on startup/update and recover missing state with a bounded
      * interval. Never open a new su session during health polling. */
     private fun repairPermissions(force:Boolean=false) {
-        if(closed||!rootOk||!root.alive||rootBusy||provisionBusy)return
+        if(closed||updater.installing||!rootOk||!root.alive||rootBusy||provisionBusy)return
         val now=SystemClock.elapsedRealtime()
         if(!force&&now<nextProvision)return
         val overlay=config.overlay
@@ -234,7 +264,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         "modes" -> station.modes()
         "stats" -> station.stats()+"\nPhoto library: ${photos.all().size} saved, ${photos.all().count { it.state==PhotoState.SHARED }} shared."
         "help" -> station.chatHelp()
-        else -> runCatching { station.select(command,publicRequest=true) }.getOrElse { it.message ?: "Activity unavailable" }
+        else -> if(updater.installing)"Reeler is installing an update" else runCatching { station.select(command,publicRequest=true) }.getOrElse { it.message ?: "Activity unavailable" }
     }
     private fun log(message: String) {
         events.addFirst(JSONObject().put("time", System.currentTimeMillis()).put("message", message.take(300)))
@@ -244,6 +274,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         snapshot = JSONObject().apply {
             put("build",JSONObject().put("versionName",BuildConfig.VERSION_NAME).put("versionCode",BuildConfig.VERSION_CODE).put("revision",BuildConfig.REVISION))
             put("config", config.json())
+            put("update",updater.json())
             put("configError", configError ?: JSONObject.NULL)
             put("root", rootOk); put("rootStatus", rootStatus)
             put("overlayAvailable", Settings.canDrawOverlays(context))
@@ -261,7 +292,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     fun close() {
         closed = true
         rootWorker.shutdownNow()
-        executor.execute { sharing.close();station.close(); mrr.close(); root.close() }
+        executor.execute { updater.close();sharing.close();station.close(); mrr.close(); root.close() }
         executor.shutdown()
     }
 }

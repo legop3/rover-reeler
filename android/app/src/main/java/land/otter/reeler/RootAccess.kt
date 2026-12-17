@@ -186,6 +186,13 @@ class RootAccess(private val context: Context) : AutoCloseable {
         if (reply.code == 0) Result(true,"Root granted") else { close(); Result(false,"Root denied") }
     } catch (e: Exception) { close(); Result(false,e.message ?: "Root unavailable") }
     internal fun provision(step:ProvisionStep)=execute(step.command)
+    internal fun installUpdate():Result=try {
+        val user=android.os.Process.myUid()/100000
+        val reply=request("installupdate $user",200)
+        val detail=reply.rows.joinToString(" ").trim().take(800)
+        Result(reply.code==0&&detail.split(Regex("\\s+")).contains("Success"),
+            detail.ifBlank { "Android installer returned code ${reply.code}" })
+    }catch(e:Exception){Result(false,e.message ?: "Android installation failed")}
     fun screen(on: Boolean) = execute(if (on) "screen on" else "screen off")
     fun dismissKeyguard()=execute("dismisskeyguard")
     fun launch(profile: ActivityProfile): Result {

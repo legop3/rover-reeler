@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -164,7 +165,7 @@ static int video_fd=-1;
 static pid_t video_pid=-1;
 static unsigned video_token=0;
 static void pump_video(void);
-static int run(unsigned req,char *const argv[]) {
+static int run_input(unsigned req,char *const argv[],int input_fd,int timeout_ms,int finish_on_disconnect) {
     int pipefd[2];
     if(pipe(pipefd)) return 1;
     fcntl(pipefd[0],F_SETFD,FD_CLOEXEC);
@@ -173,7 +174,7 @@ static int run(unsigned req,char *const argv[]) {
     if(pid<0){close(pipefd[0]);close(pipefd[1]);return 1;}
     if(pid==0){
         close(pipefd[0]);
-        int null=open("/dev/null",O_RDWR);
+        int null=input_fd>=0?input_fd:open("/dev/null",O_RDWR);
         if(null<0) _exit(126);
         dup2(null,0); dup2(pipefd[1],1); dup2(pipefd[1],2);
         if(null>2) close(null);
@@ -188,7 +189,7 @@ static int run(unsigned req,char *const argv[]) {
     int status=0, finished=0, eof=0, failed=0;
     size_t used=0;
     char diagnostic[2049]={0};
-    int64_t deadline=milliseconds()+7000;
+    int64_t deadline=milliseconds()+timeout_ms;
     while(!finished||!eof){
         if(milliseconds()>=deadline){failed=1;break;}
         if(!finished){
@@ -196,7 +197,7 @@ static int run(unsigned req,char *const argv[]) {
             if(w==pid) finished=1;
             else if(w<0&&errno!=EINTR){failed=1;break;}
         }
-        struct pollfd fds[3]={{eof?-1:pipefd[0],POLLIN,0},{STDIN_FILENO,0,0},{video_fd,POLLIN,0}};
+        struct pollfd fds[3]={{eof?-1:pipefd[0],POLLIN,0},{finish_on_disconnect?-1:STDIN_FILENO,0,0},{video_fd,POLLIN,0}};
         int n=poll(fds,3,50);
         if(n<0){if(errno==EINTR)continue;failed=1;break;}
         if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)){failed=1;break;}
@@ -221,6 +222,31 @@ static int run(unsigned req,char *const argv[]) {
         return 1;
     }
     return WIFEXITED(status)?WEXITSTATUS(status):1;
+}
+static int run(unsigned req,char *const argv[]) {
+    return run_input(req,argv,-1,7000,0);
+}
+static int install_update(unsigned req,const char *user) {
+    // Only this package's private staged file and current app user.
+    // Never accept an arbitrary package, path, flags or shell expression.
+    char path[160],size[32];
+    int n=snprintf(path,sizeof(path),"/data/user/%s/land.otter.reeler/files/reeler-update.apk",user);
+    if(n<0||(size_t)n>=sizeof(path))return 2;
+    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0){printf("D %u Staged Reeler APK unavailable\n",req);return 1;}
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>200LL*1024*1024||
+       (st.st_uid/100000)!=(unsigned)strtoul(user,NULL,10)){
+        close(fd);printf("D %u Invalid staged Reeler APK\n",req);return 1;
+    }
+    snprintf(size,sizeof(size),"%lld",(long long)st.st_size);
+    // Streaming avoids package manager SELinux restrictions on private paths.
+    // The app verifies the release and signer; Android enforces package and
+    // signature compatibility, and -r keeps data. Never use -d or uninstall.
+    char *args[]={"/system/bin/pm","install","-r","--user",(char *)user,
+        "--pkg","land.otter.reeler","-S",size,"-",NULL};
+    int result=run_input(req,args,fd,180000,1);
+    close(fd);return result;
 }
 static int component_ok(const char *p){
     size_t n=strlen(p); int slash=0;
@@ -354,6 +380,7 @@ static void command(char *line) {
     int result=2;
     if (!strcmp(op,"check") && fields==2) result=geteuid()==0 ? 0 : 1;
     else if (!strcmp(op,"list") && fields==2) result=inventory(req);
+    else if (!strcmp(op,"installupdate") && fields==3 && integer(a,0,99999)) result=install_update(req,a);
     else if (!strcmp(op,"grab") && fields==4 && sscanf(a,"%u",&token)==1) {
         // b is the path; the fifth field is the stable identifier.
         char identity[32]={0};

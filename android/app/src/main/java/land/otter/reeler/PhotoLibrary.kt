@@ -106,6 +106,7 @@ internal class PhotoLibrary(private val dir:File) {
         revision++;firstPage=null
     }
     @Synchronized fun bytes():Long=localBytes
+    @Synchronized fun hasVolatilePhotos()=memory.isNotEmpty()
     @Synchronized fun capture(profile:ActivityProfile,server:String,write:(OutputStream)->Boolean):PhotoRecord {
         val id=UUID.randomUUID().toString().replace("-","")
         val record=PhotoRecord(id,System.currentTimeMillis(),profile.id,profile.title,server,

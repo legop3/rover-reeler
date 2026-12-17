@@ -182,3 +182,7 @@ The initial release is not complete until the following can be demonstrated:
 - Verify bounded resources, diagnostics, configuration backup/restore and CI build/test results.
 
 Record what has been unit-tested, integration-tested and actually verified on hardware. A successful APK build alone is not completion.
+
+## Android update lifecycle
+
+Check only official versioned Android releases. Validate HTTPS origin/redirects, size, checksum, package, strictly increasing version code and installed signing identity before an in-place root-broker upgrade. The public development signer is not publisher authentication. Manual install and optional unattended idle/sleep install share one updater, with bounded downloads, visible progress, quiescent activity/desktop/photo handling, durable attempt tracking, and package-replaced restart. Preserve configuration and photos, never uninstall or downgrade, and block repeated automatic attempts for a failed release. Verify the new running build rather than claiming success from a pre-restart shell response.

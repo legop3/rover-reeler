@@ -19,7 +19,8 @@ data class Config(
     val idleSeconds: Int = 120,
     val feedback: Boolean = true,
     val bindings: Map<Control, Binding> = emptyMap(),
-    val profiles: List<ActivityProfile> = emptyList()
+    val profiles: List<ActivityProfile> = emptyList(),
+    val autoUpdate:Boolean = false
 ) {
     fun json() = JSONObject().apply {
         put("server", server); put("nickname", nickname); put("command", command)
@@ -27,7 +28,7 @@ data class Config(
         put("hotBattery", hotBattery); put("overlay", overlay)
         put("profileSchema", 2)
         put("profiles", org.json.JSONArray(profiles.map { it.json() }))
-        put("activity", activity); put("armed", armed); put("idleSeconds", idleSeconds); put("feedback", feedback)
+        put("activity", activity); put("armed", armed); put("idleSeconds", idleSeconds); put("feedback", feedback); put("autoUpdate",autoUpdate)
         put("bindings", JSONObject().apply { bindings.forEach { (control, binding) -> put(control.name, binding.json()) } })
     }
     companion object {
@@ -61,7 +62,7 @@ data class Config(
             require(bindings.values.map { it.device to it.input }.distinct().size == bindings.size) { "Each physical control must be unique" }
             return Config(server, nickname, command, j.optBoolean("alerts", true), low, critical, hot,
                 j.optBoolean("overlay", true), activity, j.optBoolean("armed", false) && savedActivity==activity && activity.isNotEmpty(), idle,
-                j.optBoolean("feedback", true), bindings.toMap(), profiles)
+                j.optBoolean("feedback", true), bindings.toMap(), profiles,j.optBoolean("autoUpdate",false))
         }
     }
 }

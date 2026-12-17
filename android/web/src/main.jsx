@@ -32,6 +32,43 @@ function readTheme() {
   try { return normalizePageThemeKey(localStorage.getItem('reeler-theme')); } catch { return 'black'; }
 }
 
+/** The installed-build card owns both manual and automatic update controls.
+ * A download or package replacement outlives a single HTTP request. */
+function InstalledBuild({s,operate,busy,online,dirty}) {
+  const [confirm,setConfirm]=useState(false);
+  const update=s?.update;
+  const working=['CHECKING','DOWNLOADING','INSTALLING'].includes(update?.phase);
+  const canInstall=update?.availableVersion&&['AVAILABLE','READY','ERROR'].includes(update.phase);
+  const disabled=busy||!online||working;
+  const percent=update?.totalBytes>0?Math.min(100,Math.floor(100*update.bytes/update.totalBytes)):0;
+  useEffect(()=>{setConfirm(false)},[update?.availableCode]);
+  return <Card title="Installed build" meta={s?.build?.versionName||"Checking…"}>
+    <Muted>{s?.build?`Version code ${s.build.versionCode} · ${s.build.revision}`:"The installed service has not reported its build yet."}</Muted>
+    {update&&<>
+      <p role="status" className="text-sm">{update.detail}</p>
+      {update.phase==='DOWNLOADING'&&<progress aria-label="APK download progress" className="w-full" value={percent} max={100}/>}
+      {update.waiting&&<Muted>{update.waiting}</Muted>}
+      {update.lastResult&&<Muted>{update.lastResult}</Muted>}
+      {update.automaticBlocked&&<Muted>Automatic retry is disabled for this failed release. You can retry manually.</Muted>}
+      {update.lastCheck>0&&<Muted>Last checked: {new Date(update.lastCheck).toLocaleString()}</Muted>}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={disabled||update.phase==='READY'} onClick={()=>operate('checkUpdate')}>Check for updates</Button>
+        {canInstall&&<Button disabled={disabled||!s.root||dirty||update.requested} onClick={()=>setConfirm(true)}>Install update</Button>}
+        {update.requested&&!update.automatic&&!working&&<Button disabled={busy||!online} onClick={()=>operate('cancelUpdate')}>Cancel pending installation</Button>}
+      </div>
+      {confirm&&canInstall&&<div className="space-y-2">
+        <Muted>Install {update.availableVersion} from the official Reeler release? Reeler will wait for maintenance or sleep, preserve saved data, and restart. The connection will briefly disappear.</Muted>
+        <Button disabled={disabled||!s.root||dirty} onClick={async()=>{if(await operate('installUpdate'))setConfirm(false)}}>Confirm update</Button> <Button onClick={()=>setConfirm(false)}>Cancel</Button>
+      </div>}
+      {dirty&&<Muted>Save or discard configuration edits before installing.</Muted>}
+      <Check label="Install updates automatically while the phone is asleep" checked={!!update.automatic}
+        onChange={value=>{if(!busy&&online&&!update.requested&&update.phase!=='INSTALLING')operate('autoUpdate',{enabled:value})}}/>
+      <Muted>Checks automatically every six hours. Installs only when no controller, screen or photo operation is in progress and the phone has enough power. This is a development build; the public signing key does not authenticate the publisher.</Muted>
+    </>}
+    <a className="text-sm" href="https://github.com/legop3/rover-reeler/releases/latest" target="_blank" rel="noreferrer">Latest APK release</a>
+  </Card>;
+}
+
 function Overview({ s, rootCheck, checking, operate, busy, online }) {
   if (!s) return <Card title="Overview">Waiting for appliance service…</Card>;
   const values = [
@@ -666,6 +703,8 @@ function App() {
   const [busy, setBusy] = useState(false), [checking, setChecking] = useState(false), [online, setOnline] = useState(false);
   // Polls cannot replace a local draft or revert a completed save.
   const generation = useRef(0), savedRef = useRef(null), saving = useRef(false);
+  const loadedBuild=useRef(null), dirtyRef=useRef(false);
+  const [newBuild,setNewBuild]=useState(false);
   function acceptConfig(config, force = false) {
     config = editable(config);
     const previous = savedRef.current;
@@ -685,6 +724,12 @@ function App() {
         const value = await api('state', undefined, controller.signal);
         if (!value.config) throw Error('Appliance is starting');
         if (!live || epoch !== generation.current) return;
+        if(value.build?.revision){
+          if(loadedBuild.current&&loadedBuild.current!==value.build.revision){
+            if(!dirtyRef.current){window.location.reload();return;}
+            setNewBuild(true);
+          }else loadedBuild.current=value.build.revision;
+        }
         setState(value); acceptConfig(value.config); setOnline(true); setError('');
       } catch (e) {
         if (live && epoch === generation.current) { setOnline(false); setError('Waiting for appliance service. ' + e.message); }
@@ -695,6 +740,7 @@ function App() {
     return () => { live = false; clearInterval(timer); controller?.abort(); };
   }, []);
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
+  dirtyRef.current=dirty;
   async function save(event) {
     event.preventDefault();
     if (saving.current || !online || !dirty || s?.configError) return;
@@ -737,7 +783,8 @@ function App() {
             className={(p === page ? 'button-dark' : 'surface') + ' px-3 py-2 text-sm'} onClick={() => setPage(p)}>{p}{p === 'Settings' && dirty ? ' *' : ''}</button>)}
         </nav>
       </CardFrame>
-      <Card title="Installed build" meta={s?.build?.versionName||"Checking…"}><Muted>{s?.build?`Version code ${s.build.versionCode} · ${s.build.revision}`:"The installed service has not reported its build yet."}</Muted><a className="text-sm" href="https://github.com/legop3/rover-reeler/releases/latest" target="_blank" rel="noreferrer">Latest APK release</a></Card>
+      <InstalledBuild s={s} operate={operate} busy={busy} online={online} dirty={dirty}/>
+      {newBuild&&<Card title="Updated interface"><Muted>A new Reeler build is running. Save or discard your edits, then reload the interface.</Muted><Button disabled={dirty||busy} onClick={()=>window.location.reload()}>Reload interface</Button></Card>}
       {error && <Card title="Connection error"><p role="alert" className="text-red-300 text-sm">{error}</p></Card>}
       {notice && <Card title="Configuration"><p role="status" className="text-sm">{notice}</p></Card>}
       {page === 'Overview' && <Overview s={s} rootCheck={rootCheck} checking={checking || !online} operate={operate} busy={busy} online={online} />}

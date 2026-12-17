@@ -91,6 +91,7 @@ internal class PhotoSharing(
 ):AutoCloseable {
     private val worker=Executors.newSingleThreadExecutor()
     private var busy=false
+    val active get()=busy
     private var closed=false
     private fun settings(record:PhotoRecord):PhotoSettings? {
         val c=config()

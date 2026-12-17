@@ -18,13 +18,14 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     events: [{ time: 1000, message: 'Root access granted' }], configError: null,
     photos:{items:[],bytes:0,total:0,offset:0,pageSize:24,revision:0,temporaryBytes:0},
     build:{versionName:'0.5.0-dev.31',versionCode:1031,revision:'test-revision'},
+    update:{phase:'AVAILABLE',detail:'Update 0.5.0-dev.32 available',automatic:false,availableVersion:'0.5.0-dev.32',availableCode:1032,bytes:0,totalBytes:1234,lastCheck:0,requested:false},
     station: { title: 'Instagram Reels', activity: 'instagram', status: 'Maintenance', maintenance: true,
       accessibility: true, stats: '0 accepted physical presses', ready: false, photoBooth:{front:true,back:true,permission:true},
       controllers: [{id:'0123456789abcdef',name:'Test keyboard',captured:false,transport:'HID'}, {id:'ble-010203040506',name:'Reeler Controller 040506',captured:false,transport:'BLE',diagnostics:{firmware:'1.0.0-dev.1',rssi:-42,uptimeMinutes:5,receivedPresses:3}}], nativeBle:{scan:'Listening',advertising:'Broadcasting',permissions:true,received:3,duplicates:8,stale:0,acknowledged:3}, learnStatus:'Choose a controller',
       bindings: ['NEXT','LIKE','PREVIOUS'].map((control,i)=>({control,label:['Front left','Front right','Side'][i],binding:null,connected:false,captured:false})),
       apps: [{packageId:'com.instagram.android',label:'Instagram'},{packageId:'com.google.android.youtube',label:'YouTube'},{packageId:'org.example.arcade',label:'Arcade'}], available: [{id:'instagram',title:'Instagram Reels',packageId:'com.instagram.android',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}},{id:'youtube',title:'YouTube Shorts',packageId:'com.google.android.youtube',enabled:true,installed:true,available:true,startup:[],buttons:{},sounds:{}}] } };
   let saves = 0, checks = 0, captures=0, taught=0, launches=0, inspected=0, burstVideo=null, activeGestures=0, booths=0;
-  const learnedDevices=[];
+  const learnedDevices=[], updateOperations=[];
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -102,6 +103,18 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       }
       if (req.url === '/api/station') {
         const data = JSON.parse(body);
+        if(data.operation==='checkUpdate'){
+          updateOperations.push('check');state.update.phase='AVAILABLE';
+        }
+        if(data.operation==='autoUpdate'){
+          updateOperations.push('auto:'+data.enabled);state.update.automatic=data.enabled;state.config.autoUpdate=data.enabled;
+        }
+        if(data.operation==='installUpdate'){
+          updateOperations.push('install');state.update={...state.update,phase:'READY',detail:'Verified APK ready',requested:true,waiting:'Waiting for the phone to sleep'};
+        }
+        if(data.operation==='cancelUpdate'){
+          updateOperations.push('cancel');state.update.requested=false;state.update.waiting=null;
+        }
         if (data.operation === 'learn') {
           learnedDevices.push(data.device);
           assert.ok(['ble-010203040506','0123456789abcdef'].includes(data.device));
@@ -160,6 +173,16 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       'The integration browser must support the H.264 Constrained Baseline fixture');
     await page.getByText('78% · Charging', { exact: true }).waitFor();
     await page.getByText('Version code 1031 · test-revision',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Check for updates',exact:true}).click();
+    await page.getByRole('checkbox',{name:'Install updates automatically while the phone is asleep'}).check();
+    await page.getByRole('checkbox',{name:'Install updates automatically while the phone is asleep'}).uncheck();
+    await page.getByRole('button',{name:'Install update',exact:true}).click();
+    await page.getByRole('button',{name:'Confirm update',exact:true}).click();
+    await page.getByText('Verified APK ready',{exact:true}).waitFor();
+    await page.getByText('Waiting for the phone to sleep',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Cancel pending installation',exact:true}).click();
+    await page.getByRole('button',{name:'Cancel pending installation',exact:true}).waitFor({state:'hidden'});
+    assert.deepEqual(updateOperations,['check','auto:true','auto:false','install','cancel']);
     assert.ok(await page.locator('section.panel-section').count() >= 3, 'Upstream CardFrame rendered');
     const background = await page.locator('section.panel-section').first().evaluate(node => getComputedStyle(node).backgroundColor);
     assert.notEqual(background, 'rgba(0, 0, 0, 0)', 'Upstream card style loaded');
