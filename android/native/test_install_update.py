@@ -8,6 +8,7 @@ is accepted by the broker.
 import os
 from pathlib import Path
 import subprocess
+import select
 import tempfile
 
 NATIVE = Path(__file__).resolve().parent
@@ -84,11 +85,29 @@ def main():
                    TEST_PM=str(pm), TEST_PM_FAIL="0")
 
         def request(command, fail=False):
-            result = subprocess.run([str(broker), "serve"], input=command+"\n",
-                                    capture_output=True, text=True, timeout=10,
-                                    env=dict(env, TEST_PM_FAIL="1" if fail else "0"),
-                                    check=True)
-            return [line.strip() for line in result.stdout.splitlines()]
+            # Keep the parent pipe open until the reply, just like RootAccess.
+            # The broker deliberately exits on parent EOF, even if data is queued.
+            with subprocess.Popen([str(broker), "serve"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  bufsize=0, env=dict(env, TEST_PM_FAIL="1" if fail else "0")) as proc:
+                try:
+                    proc.stdin.write((command+"\n").encode())
+                    lines = []
+                    while True:
+                        if not select.select([proc.stdout], [], [], 10)[0]:
+                            raise AssertionError("Broker reply timed out")
+                        line = proc.stdout.readline().decode().strip()
+                        assert line, "Broker exited without a reply"
+                        lines.append(line)
+                        if line.startswith("R "):
+                            break
+                    proc.stdin.close()
+                    assert proc.wait(timeout=5) == 0
+                    return lines
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
 
         command = "1 installupdate " + user
         apk.write_bytes(bytes(range(256)) * 1024)
