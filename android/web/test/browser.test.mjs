@@ -78,7 +78,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('Root check requested.', { exact: true }).waitFor();
     assert.equal(checks, 1);
     await page.getByRole('button', { name: 'Controller', exact: true }).click();
-    await page.getByLabel('Connected external controller').selectOption('0123456789abcdef');
+    await page.getByLabel('Connected external controller',{exact:true}).selectOption('0123456789abcdef');
     await page.getByRole('button', { name: 'Learn button', exact: true }).first().click();
     await page.getByText('Waiting for physical press', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'End learning / test' }).click();
@@ -89,9 +89,13 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button',{name:'Add activity',exact:true}).click();
     await page.getByLabel('Activity name',{exact:true}).fill('Arcade');
     await page.getByLabel('Chat command',{exact:true}).fill('arcade');
-    await page.getByLabel('Android app',{exact:true}).selectOption('org.example.arcade');
+    const appPicker = page.getByRole('combobox',{name:'Android app',exact:true});
+    await appPicker.selectOption('org.example.arcade');
+    assert.equal(await appPicker.inputValue(),'org.example.arcade');
     await page.getByRole('button',{name:'Add step',exact:true}).nth(1).click();
-    await page.getByLabel('Step 1',{exact:true}).selectOption('KEY');
+    const stepPicker = page.getByRole('combobox',{name:'Step 1',exact:true});
+    await stepPicker.selectOption('KEY');
+    assert.equal(await stepPicker.inputValue(),'KEY');
     await page.getByRole('button',{name:'Save activity',exact:true}).click();
     await page.getByText('Chat: reeler arcade',{exact:true}).waitFor();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();

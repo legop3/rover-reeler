@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import CardFrame from '@mrr/components/CardFrame/index.jsx';
 import { PAGE_THEME_OPTIONS, getPageThemeClass, normalizePageThemeKey } from '@mrr/themes/catalog.js';
@@ -8,7 +8,17 @@ import './style.css';
 
 const Button = ({ children, ...props }) => <button type="button" className="button-dark px-3 py-2 disabled:opacity-50" {...props}>{children}</button>;
 const Card = ({ children, ...props }) => <CardFrame bodyClassName="p-3 space-y-3" {...props}>{children}</CardFrame>;
-const Field = ({ label, children }) => <label className="flex min-w-0 flex-col gap-1 text-sm"><span className="text-slate-300">{label}</span>{children}</label>;
+// Label only the primary form control. Select option text and secondary
+// controls (such as the inspected-target picker) are not part of its name.
+function Field({ label, children }) {
+  const id = useId();
+  const [primary, ...additional] = React.Children.toArray(children);
+  return <div className="flex min-w-0 flex-col gap-1 text-sm">
+    <label className="text-slate-300" htmlFor={id}>{label}</label>
+    {React.isValidElement(primary) ? React.cloneElement(primary, { id }) : primary}
+    {additional}
+  </div>;
+}
 const Input = ({ value, onChange, ...props }) => <input className="field-input min-w-0 w-full px-2 py-2" value={value} onChange={e => onChange(e.target.value)} {...props} />;
 const Check = ({ label, checked, onChange }) => <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-5" checked={checked} onChange={e => onChange(e.target.checked)} />{label}</label>;
 const Muted = ({ children }) => <p className="text-sm text-slate-400">{children}</p>;
@@ -214,7 +224,7 @@ function Activities({s, operate, busy, online}) {
       <Card title={editing?'Edit activity':'Add activity'}>
         <fieldset disabled={!canEdit} className="space-y-3 min-w-0">
           <Field label="Activity name"><Input value={profile.title} required maxLength={60} onChange={v=>change('title',v)}/></Field>
-          <Field label="Chat command"><Input value={profile.id} required pattern="[a-z0-9][a-z0-9_-]{0,23}" maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
+          <Field label="Chat command"><Input value={profile.id} required pattern="[a-z0-9][a-z0-9_\-]{0,23}" maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
           <Muted>{s.config.command} {profile.id||'activity'}</Muted>
           <Field label="Find installed app"><Input value={appSearch} onChange={setAppSearch} placeholder="Search apps"/></Field>
           <Field label="Android app"><select required className="field-input px-2 py-2" value={profile.packageId} onChange={e=>change('packageId',e.target.value)}>
