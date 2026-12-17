@@ -29,7 +29,8 @@ internal class ActivityStartup(
             return state
         }
         if(!allowed())return cancelled()
-        if(!interactive()){
+        val waking=!interactive()
+        if(waking){
             val result=wake()
             if(!result.ok)return problem(Surface.UNKNOWN,"Could not wake display: ${result.message}",true)
             val deadline=now()+3000
@@ -38,6 +39,9 @@ internal class ActivityStartup(
             if(!interactive())return problem(Surface.UNKNOWN,"Display did not wake",true)
         }
         var state=probe(profile)
+        // Wake can precede the first accessibility window update. Give an
+        // unavailable window a bounded chance to appear before launching.
+        if(waking&&state.surface==Surface.UNKNOWN)state=awaitState(1500){it!=Surface.UNKNOWN}
         if(!allowed())return cancelled()
         if(state.surface==Surface.BLOCKED)return problem(Surface.BLOCKED,"App needs human attention")
         val mustLaunch=explicitTest||state.surface !in setOf(Surface.READY,Surface.HOME)

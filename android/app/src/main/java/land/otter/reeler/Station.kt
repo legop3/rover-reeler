@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.PowerManager
+import android.app.KeyguardManager
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,8 +27,11 @@ class Station(
 ) {
     private val scanner = Executors.newSingleThreadExecutor()
     private val worker = Executors.newSingleThreadExecutor()
+    private val desktopWorker = Executors.newSingleThreadExecutor()
+    private var desktopBusy=false
     private val driver = ControllerDriver(root)
     private val power = context.getSystemService(PowerManager::class.java)
+    private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "reeler:controller").apply { setReferenceCounted(false) }
     private var tone: ToneGenerator? = null
     private var inventory = emptyList<ControllerDevice>()
@@ -81,7 +85,7 @@ class Station(
     @Suppress("DEPRECATION")
     private fun screenSize()=Point().also { context.getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(it) }
     fun openVideo(fallback:Boolean=false):RootAccess.VideoStream {
-        check(maintenance && rootOk()) { "Enter maintenance and grant root to use the phone screen" }
+        check(rootOk()) { "Grant root to use the phone screen" }
         check(power.isInteractive) { "Display asleep. Use Wake screen." }
         video?.close()
         val size=screenSize()
@@ -154,8 +158,28 @@ class Station(
             armed=old.armed && old.activity!=id))
         cancel(); setupStatus="Activity removed"; setupProfile=""; changed()
     }
+    private fun wakeForActivity(allowed:()->Boolean):RootAccess.Result {
+        if(!allowed())return RootAccess.Result(false,"Cancelled")
+        val result=if(power.isInteractive)RootAccess.Result(true,"Already awake") else root.screen(true)
+        if(!result.ok)return result
+        val deadline=now()+3000
+        while(allowed()&&!power.isInteractive&&now()<deadline)Thread.sleep(100)
+        if(!allowed()||!power.isInteractive)return RootAccess.Result(false,"Display did not wake")
+        if(keyguard.isKeyguardLocked){
+            if(keyguard.isDeviceSecure)return RootAccess.Result(false,"Unlock the phone manually; a secure screen lock is enabled")
+            val dismiss=root.dismissKeyguard()
+            if(!dismiss.ok)return dismiss
+            val unlockDeadline=now()+3000
+            while(allowed()&&keyguard.isKeyguardLocked&&now()<unlockDeadline)Thread.sleep(100)
+            if(keyguard.isKeyguardLocked)return RootAccess.Result(false,"The lock screen is still visible; check the phone")
+        }
+        // Android's interactive flag may change before its accessibility
+        // window and display have resumed. Do not probe during that transition.
+        Thread.sleep(350)
+        return RootAccess.Result(allowed(),if(allowed())"Awake" else "Cancelled")
+    }
     private fun prepare(profile:ActivityProfile,service:MediaAccess,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation =
-        ActivityStartup({power.isInteractive},{root.screen(true)},root::launch,service::probe,
+        ActivityStartup({power.isInteractive&&!keyguard.isKeyguardLocked},{wakeForActivity(allowed)},root::launch,service::probe,
             { p,steps,guard->service.runSequence(p,steps,root,guard,waitForStartupTargets=true) },::now,{Thread.sleep(it)})
             .prepare(profile,needsStartup,explicitTest,allowed)
     fun setup(id: String, operation: String) {
@@ -181,16 +205,18 @@ class Station(
         },{ result -> setupStatus=result.message })
         changed()
     }
-    /**
-     * Interactive desktop and teaching use the same worker and lifecycle
-     * generation as normal activity actions. Only a human in maintenance
-     * can access this endpoint; MRR never reaches it.
-     */
+    /** Interactive Android desktop is independent of the appliance activity.
+     * Teaching, profile setup and action tests still require maintenance. */
     fun desktop(j:JSONObject,result:CompletableFuture<JSONObject>) {
-        check(maintenance && rootOk()) { "Enter maintenance and grant root to use the phone screen" }
-        check(!workerBusy) { "Phone is busy with another operation" }
-        check(learning==null && testUntil<=now()) { "Finish controller learning or testing first" }
+        check(rootOk()) { "Grant root to use the phone screen" }
         val operation=j.getString("operation")
+        val direct=operation in setOf("gesture","desktopKey","wake","text")
+        if(direct)check(!desktopBusy) { "Another remote input is in progress" }
+        else {
+            check(maintenance) { "Enter maintenance to teach or test activity actions" }
+            check(!workerBusy) { "Phone is busy with another operation" }
+            check(learning==null && testUntil<=now()) { "Finish controller learning or testing first" }
+        }
         val localTeach=operation in setOf("teachPhysical","readyPhysical","testAction","testStartup") && j.optBoolean("localEditor",false)
         val packageId=j.optString("packageId","")
         val selected=if(packageId.isNotBlank() && operation !in setOf("gesture","desktopKey","wake","text")) {
@@ -209,9 +235,9 @@ class Station(
             ScreenGesture.parse(j,stream.width,stream.height)
         } else null
         val token=epoch
-        workerBusy=true
-        worker.execute {
-            val allowed={ !closed && epoch==token }
+        if(direct)desktopBusy=true else workerBusy=true
+        (if(direct)desktopWorker else worker).execute {
+            val allowed={ !closed && (if(direct)root.alive else epoch==token) }
             val response=runCatching {
                 check(allowed()) { "Maintenance ended" }
                 if(localTeach && operation!="testStartup") {
@@ -325,9 +351,9 @@ class Station(
             }
             val returnError=if(localTeach && allowed()) root.returnToEditor().let { if(it.ok)null else it.message } else null
             enqueue {
-                workerBusy=false
+                if(direct)desktopBusy=false else workerBusy=false
                 if(returnError!=null)event("Could not return to editor: "+returnError,false)
-                if(epoch!=token) result.completeExceptionally(IllegalStateException("Maintenance ended"))
+                if(!direct&&epoch!=token) result.completeExceptionally(IllegalStateException("Maintenance ended"))
                 else response.onSuccess { value ->
                     result.complete(value)
                 }.onFailure { error -> result.completeExceptionally(error) }
@@ -338,7 +364,7 @@ class Station(
     private fun enabled() = initialized && config().armed && !maintenance && rootOk() &&
         config().bindings.size == Control.entries.size && MediaAccess.connected != null && available(mode())
     private fun cancel() {
-        epoch++; video?.close(); video=null; presses.reset(); ready = false; nextProbe = 0L; retries = 0
+        epoch++; presses.reset(); ready = false; nextProbe = 0L; retries = 0
         lastLaunch = -10000L; startupPending = true; wakeForPreparation=false; chatRequested=null
     }
     fun initialize() {
@@ -527,7 +553,7 @@ class Station(
         val t = now(); scan(t)
         video?.takeIf { it.active }?.let { stream ->
             val size=screenSize()
-            if(!maintenance || !rootOk() || !power.isInteractive || size.x!=stream.width || size.y!=stream.height) stream.close()
+            if(!rootOk() || !power.isInteractive || size.x!=stream.width || size.y!=stream.height) stream.close()
         }
         if(t >= nextAppScan) { refreshApps(); changed() }
         if (learning?.let { t >= it.until } == true) { learning = null; learnStatus = "Learning timed out"; releaseCaptures(); changed() }
@@ -549,9 +575,9 @@ class Station(
             }
             return
         }
-        if (presses.expire(t)) failure("Physical action expired before the activity was ready")
         if (workerBusy) return
-        if(!power.isInteractive){
+        if (presses.expire(t)) failure("Physical action expired before the activity was ready")
+        if(!power.isInteractive || keyguard.isKeyguardLocked){
             ready=false
             if(pending==null&&!wakeForPreparation){
                 if(status!="Asleep"){status="Asleep";changed()}
@@ -576,6 +602,7 @@ class Station(
             job({ allowed -> service.perform(m, request.control, root, allowed) }, { result ->
                 ready = result.surface == Surface.READY; status = result.message
                 if (result.dispatched) dispatched++
+                if (!result.completed) failure(result.message)
                 if (result.surface == Surface.BLOCKED) { pause("Media app needs human attention"); failure("Media app needs human attention") }
             })
             return
@@ -583,17 +610,19 @@ class Station(
         val canPrepare=retries<3 && t-lastLaunch>=1500
         val needsStartup=startupPending
         val wasReady=ready
+        if(!wasReady && pending!=null)presses.allowPreparation(t)
         if(!canPrepare && !wasReady)return
         workerJob({ allowed ->
             // A ready activity is only probed. Recovery or initial startup
             // shares the same wake, launch, navigation and readiness workflow
             // used by both saved and draft startup tests.
-            val probe=if(power.isInteractive)service.probe(m) else MediaResult(Surface.UNKNOWN,"Display asleep")
+            val probe=if(power.isInteractive&&!keyguard.isKeyguardLocked)service.probe(m) else MediaResult(Surface.UNKNOWN,"Display asleep or locked")
             if(wasReady && probe.surface==Surface.READY)Preparation(probe.copy(completed=true))
             else if(!canPrepare)Preparation(probe,retryable=true)
             else prepare(m,service,needsStartup||wasReady,false,allowed)
         },{ Preparation(MediaResult(Surface.UNKNOWN,it.message ?: "Activity preparation failed")) }) { result ->
             ready=result.ready;status=result.result.message
+            if(ready&&pending!=null)nextProbe=0
             if(ready){
                 startupPending=false;wakeForPreparation=false;lastFailure=null;retries=0
                 finishChatRequest(ChatPresentation.readyMessage(m.title,activeControls()))
@@ -635,8 +664,8 @@ class Station(
             .put("learnStatus", learnStatus).put("lastTest", lastTest ?: JSONObject.NULL).put("stats", stats())
     }
     fun close() {
-        closed = true; cancel(); releaseCaptures()
+        closed = true; cancel(); video?.close(); video=null; releaseCaptures()
         if (lock.isHeld) lock.release()
-        tone?.release(); scanner.shutdownNow(); worker.shutdownNow()
+        tone?.release(); scanner.shutdownNow(); worker.shutdownNow(); desktopWorker.shutdownNow()
     }
 }

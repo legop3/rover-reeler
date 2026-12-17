@@ -364,6 +364,8 @@ static void command(char *line) {
     } else if (!strcmp(op,"screen") && fields==3 && (!strcmp(a,"on")||!strcmp(a,"off"))) {
         char *args[]={"/system/bin/input","keyevent",!strcmp(a,"on")?"224":"223",NULL};
         result=run(req,args);
+    } else if (!strcmp(op,"dismisskeyguard") && fields==2) {
+        char *args[]={"/system/bin/wm","dismiss-keyguard",NULL}; result=run(req,args);
     } else if (!strcmp(op,"launch") && fields==3 && component_ok(a)) {
         char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",a,NULL};
         result=run(req,args);

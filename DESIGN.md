@@ -51,7 +51,7 @@ Everything runs on the phone. No companion server, Key Mapper, Tasker, persisten
 - Keep the service, input monitoring and MRR connection operational while the display sleeps. Local interaction must not depend on MRR connectivity.
 - Centralize brightness, volume, idle/wake behavior and audio feedback.
 - Provide a small persistent human-touchable floating maintenance button over the active application, including external media apps. Entering maintenance releases input interception and suspends automatic foreground restoration and appliance-managed inactivity so a human can operate Android normally. Provide an obvious resume control.
-- Maintenance is also available through the administration interface. Remote desktop input and maintenance must not compete with appliance automation.
+- Maintenance is also available through the administration interface. Maintenance suspends appliance automation, not remote desktop. An operator may use the Android screen during normal operation without implicitly pausing the station.
 
 ## Configurable external app activities
 
@@ -142,7 +142,7 @@ Organize around the complete owner workflow:
 
 These are functional areas, not necessarily separate pages. Keep related settings together and do not duplicate settings between Activities and Photo Booth.
 
-Include integrated remote desktop for human maintenance of the actual Android screen, with continuous encoded video and interactive control. The video encoder is independent of the activity worker and bounded to a maintenance-only session; never poll screenshots as a substitute for video. Use proven capture, encoding and input implementations where practical. It must work directly over the local network without a persistent external ADB connection, companion server or separate manually operated remote desktop app. Coordinate display/camera resources and foreground ownership. No public exposure or MRR-chat remote control.
+Include integrated remote desktop for human maintenance of the actual Android screen, with continuous encoded video and interactive control. The video encoder and interactive remote input are independent of the activity worker and available in both active and maintenance modes; never poll screenshots as a substitute for video. Remote input does not implicitly change maintenance or prevent display sleep. Teaching and activity tests require maintenance. Use proven capture, encoding and input implementations where practical. It must work directly over the local network without a persistent external ADB connection, companion server or separate manually operated remote desktop app. Coordinate display/camera resources and foreground ownership. No public exposure or MRR-chat remote control.
 
 Provide minimal guided first-run setup, sensible defaults, validated persistent settings, safe migrations and export/import. Avoid manual source edits or environment variables for ordinary use.
 

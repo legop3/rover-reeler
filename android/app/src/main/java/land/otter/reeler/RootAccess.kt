@@ -188,6 +188,7 @@ class RootAccess(private val context: Context) : AutoCloseable {
     fun allowOverlay() = execute("overlay")
     fun allowMediaAccess() = execute("accessibility")
     fun screen(on: Boolean) = execute(if (on) "screen on" else "screen off")
+    fun dismissKeyguard()=execute("dismisskeyguard")
     fun launch(profile: ActivityProfile): Result {
         val pm=context.packageManager
         val component=pm.getLaunchIntentForPackage(profile.packageId)?.component

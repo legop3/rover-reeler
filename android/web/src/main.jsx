@@ -318,7 +318,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       result=>{if(result.elements){setElementStream(p.stream);setElements(result.elements);}if(result.step)onTeach?.(result.step);});
   }
   const recording=teaching&&teaching!=='ready';
-  return <Card title="Phone screen" meta={!enabled?'Maintenance required':!started?'Stopped':videoStatus}>
+  return <Card title="Phone screen" meta={!enabled?'Root or connection required':!started?'Stopped':videoStatus}>
     <div className="flex flex-wrap gap-2">
       {packageId&&!localWebView&&<Button disabled={!enabled||working} onClick={()=>operation({operation:'openApp',packageId})}>Open selected app</Button>}
       <Button disabled={!enabled||working} onClick={()=>operation({operation:'wake'})}>Wake screen</Button>
@@ -371,7 +371,7 @@ function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,onBusyCha
       <Button disabled={working||limitReached} onClick={()=>{const el=elements[chosen],target=matchId&&el.resourceTarget?el.resourceTarget:el.target;if(teaching==="ready")onReady?.(target);else onTeach?.({kind:"CLICK",target});setElements([]);setMessage("Selected "+el.label);}}>{teaching==="ready"?"Use element for readiness":"Add selected element"}</Button>
       <Button onClick={()=>setElements([])}>Cancel selection</Button>
     </div>}
-    <Muted>{localWebView?'Record on the physical phone to open the selected app, prepare its screen and teach a touch. Reeler returns to this editor afterward.':'Live video is only available in maintenance.'}</Muted>
+    <Muted>{localWebView?'Record on the physical phone to open the selected app, prepare its screen and teach a touch. Reeler returns to this editor afterward.':'Remote desktop is independent of appliance operation. Maintenance is only needed for activity configuration.'}</Muted>
   </Card>;
 }
 function Activities({s, operate, busy, online}) {
@@ -517,10 +517,7 @@ function Activities({s, operate, busy, online}) {
 }
 function RemoteDesktop({s,operate,busy,online}) {
   if(!s?.station)return <Card title="Phone screen">Waiting for appliance…</Card>;
-  return <>
-    {!s.station.maintenance&&<Card title="Maintenance"><Muted>Pause rover operation before controlling the phone.</Muted><Button disabled={busy||!online} onClick={()=>operate('maintenance')}>Enter maintenance</Button></Card>}
-    <PhoneScreen enabled={online&&s.root&&s.station.maintenance}/>
-  </>;
+  return <PhoneScreen enabled={online&&s.root}/>;
 }
 function Diagnostics({ s }) {
   if (!s) return <Card title="Diagnostics">Waiting for appliance service…</Card>;

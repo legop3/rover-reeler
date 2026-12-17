@@ -15,6 +15,20 @@ class PressGateTest {
         assertTrue(gate.offer(Control.PREVIOUS, 5500))
         assertEquals(Control.PREVIOUS, gate.take(5501)?.control)
     }
+    @Test fun slowStartupKeepsFirstPressButNeverReplaysOrExtendsForever() {
+        val gate=PressGate()
+        assertTrue(gate.offer(Control.NEXT,1000))
+        gate.allowPreparation(1100)
+        assertFalse(gate.expire(25000))
+        gate.allowPreparation(59000)
+        assertEquals(Control.NEXT,gate.take(60000)?.control)
+        assertNull(gate.take(60001))
+        assertTrue(gate.offer(Control.LIKE,61000))
+        gate.allowPreparation(62000)
+        gate.allowPreparation(120000)
+        assertTrue(gate.expire(121000))
+        assertNull(gate.take(121001))
+    }
     @Test fun staleActionsAndMaintenanceCannotReplay() {
         val gate = PressGate()
         assertTrue(gate.offer(Control.LIKE, 1000))
