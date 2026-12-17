@@ -1,0 +1,41 @@
+package land.otter.reeler
+
+/** Chat is recreational, never an administrative or synthetic-input surface. */
+internal data class ChatActivity(val profile:ActivityProfile,val available:Boolean,val reason:String="")
+internal object ChatPresentation {
+    private fun describe(step:ActionStep):String=when(step.kind){
+        StepKind.CLICK -> "Click "+(runCatching { ElementSelector.decode(step.target)?.label() }.getOrNull()
+            ?: step.target.removePrefix("id:").substringAfterLast('/')).take(70)
+        StepKind.TAP -> "Tap"
+        StepKind.SWIPE -> if(kotlin.math.abs(step.toY-step.y)>=kotlin.math.abs(step.toX-step.x))
+            if(step.toY<step.y)"Swipe up" else "Swipe down"
+            else if(step.toX<step.x)"Swipe left" else "Swipe right"
+        StepKind.WAIT -> "Wait"
+        StepKind.KEY -> when(step.key){4->"Back";19->"Up";20->"Down";21->"Left";22->"Right";23,66->"Select";62->"Space";85->"Play/pause";87->"Next track";88->"Previous track";126->"Play";127->"Pause";else->"Media key"}
+    }
+    fun controls(profile:ActivityProfile):String=Control.entries.joinToString(" · "){control->
+        val steps=profile.buttons[control].orEmpty()
+        "${control.label}: "+steps.joinToString(" → ",transform=::describe).ifBlank { "Not assigned" }
+    }
+    fun modes(prefix:String,activities:List<ChatActivity>,selected:String):String {
+        if(activities.none { it.profile.enabled })return "No activities are enabled. Ask the station operator to configure one."
+        return "Activities (send the full command):\n"+activities.filter { it.profile.enabled }.joinToString("\n"){a->
+            val p=a.profile
+            "${prefix} ${p.id} - ${p.title}"+(if(p.id==selected)" (selected)" else "")+
+                (if(!a.available)" [Unavailable: ${a.reason}]" else "")
+        }
+    }
+    fun help(prefix:String,profile:ActivityProfile,status:String,activities:List<ChatActivity>):String =
+        "Rover Reeler: drive up to the phone and use its three physical buttons.\n"+
+        status+"\n"+(if(profile.packageId.isNotBlank())controls(profile)+"\n" else "")+
+        modes(prefix,activities,profile.id)+"\n"+
+        "$prefix status - availability and battery\n$prefix stats - station usage\n$prefix help - this guide"
+    fun selected(title:String,maintenance:Boolean,awake:Boolean,ready:Boolean,alreadySelected:Boolean,blocker:String?):String=when{
+        maintenance -> "$title selected, but the station is paused for maintenance. Ask the operator to press Resume appliance in Reeler. Chat cannot resume maintenance."
+        blocker!=null -> "$title selected, but unavailable: $blocker"
+        !awake -> "$title selected. The phone is asleep; drive up and press a physical button to wake it."
+        alreadySelected&&ready -> "$title is already open and ready. Drive up and use the physical buttons."
+        alreadySelected -> "$title is selected; the station is preparing the activity."
+        else -> "Switching to $title. I will announce when it is ready."
+    }
+}

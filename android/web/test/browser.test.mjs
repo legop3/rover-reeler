@@ -72,6 +72,11 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
           assert.equal(data.packageId,'org.example.arcade');assert.ok(data.stream>0 && data.stream<=captures);
           const target='ui:'+JSON.stringify({id:'org.example.arcade:id/play',description:'Play',role:'android.widget.Button'});
           value={message:'Choose the element to record',elements:[{target,label:'Play',id:'org.example.arcade:id/play',role:'Button',description:'Play',x:0.3,y:0.3,width:0.4,height:0.4,count:1}]};
+        } else if(data.operation==='testStartup'){
+          assert.equal(data.packageId,'org.example.arcade');
+          assert.deepEqual(data.steps,[]);
+          assert.equal(data.readyTarget,'');
+          value={message:'Startup successful: Arcade ready'};
         } else if(data.operation==='testAction'){
           assert.equal(data.packageId,'org.example.arcade');
           assert.deepEqual(data.steps.map(s=>s.kind),['CLICK','SWIPE','TAP']);
@@ -176,6 +181,9 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
       return !v.paused && v.buffered.length>0 && v.getVideoPlaybackQuality().totalVideoFrames>previous.frames+3
         && v.currentTime>previous.time+0.2 && v.buffered.end(v.buffered.length-1)-v.currentTime<0.6;
     },beforeBurst,{timeout:5000});
+    await page.getByRole('button',{name:'Teach startup',exact:true}).click();
+    await page.getByRole('button',{name:'Test startup',exact:true}).first().click();
+    await page.getByText('Startup successful: Arcade ready',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Teach front left',exact:true}).click();
     await page.locator('video[aria-label="Live phone screen"][aria-disabled="false"]').waitFor();
     const selectedStream=await preview.getAttribute('data-stream');

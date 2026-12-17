@@ -85,7 +85,7 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
           <Field label="Bot nickname"><Input name="nickname" maxLength={32} required value={draft.nickname} onChange={v => edit('nickname', v)} /></Field>
           <Field label="Command name"><Input name="command" maxLength={24} required value={draft.command} onChange={v => edit('command', v)} /></Field>
         </div>
-        <Muted>Chat commands: {draft.command} help, status, modes, stats, and each enabled activity's configured command. Button actions require a physical press.</Muted>
+        <Muted>Chat commands: {draft.command} shows the current activity, physical button actions and exact activity commands. Use {draft.command} status for availability, {draft.command} modes for the activity list and {draft.command} stats for usage. Resume maintenance here, not in chat.</Muted>
       </Card>
       <Card title="Health alerts">
         <Check label="Announce battery and charging transitions in MRR chat" checked={draft.alerts} onChange={v => edit('alerts', v)} />
@@ -399,7 +399,7 @@ function Activities({s, operate, busy, online}) {
   async function testAction(key){
     setTesting(key);setTestResult(null);
     try{
-      const result=await api('desktop',{operation:'testAction',packageId:profile.packageId,steps:steps(key)});
+      const result=await api('desktop',{operation:key==='startup'?'testStartup':'testAction',packageId:profile.packageId,steps:steps(key),readyTarget:profile.readyTarget});
       setTestResult({key,message:result.message});
     }catch(e){setTestResult({key,message:e.message});}
     finally{setTesting('');}
@@ -453,7 +453,7 @@ function Activities({s, operate, busy, online}) {
             {controls.slice(1).map(([key,label])=><Button key={key} disabled={phoneBusy||!!testing} aria-pressed={teaching===key} onClick={()=>setTeaching(key)}>Teach {label.toLowerCase()}</Button>)}
           </div>
           <p className="font-semibold">{teaching==='ready'?'Learning ready screen':teaching?'Adding actions to '+controls.find(([key])=>key===teaching)?.[1]:'Human navigation'}</p>
-          {teaching==='startup'&&<Muted>Demonstrate only the navigation needed to reach the activity, not its recreational button actions.</Muted>}
+          {teaching==='startup'&&<Muted>Reeler launches the app automatically. Add only any extra navigation needed to reach the activity. Test startup launches the app and checks its ready screen, even with no additional actions.</Muted>}
           {teaching&&teaching!=='ready'&&<><p role="status">{steps(teaching).length} of 5 actions recorded</p>
             <div className="flex flex-wrap gap-2">{commonActions.map(([label,step])=><Button key={label}
               disabled={steps(teaching).length>=5||!canEdit} onClick={()=>addStep(step)}>Add {label.toLowerCase()}</Button>)}</div></>}
@@ -465,8 +465,8 @@ function Activities({s, operate, busy, online}) {
         {controls.filter(([key])=>teaching===key).map(([key,label])=><Card title={label} key={key} meta={steps(key).length+' steps'}>
           {steps(key).length===0&&<Muted>{key==='startup'?'No extra navigation needed':'Not taught yet'}</Muted>}
           <div className="flex flex-wrap gap-2">
-            <Button disabled={!canEdit||!!testing||!steps(key).length||!s.root||!station.accessibility}
-              onClick={()=>testAction(key)}>{testing===key?'Testing…':'Test '+label.toLowerCase()}</Button>
+            <Button disabled={!canEdit||!!testing||(key!=='startup'&&!steps(key).length)||!s.root||!station.accessibility}
+              onClick={()=>testAction(key)}>{testing===key?'Testing…':key==='startup'?'Test startup':'Test '+label.toLowerCase()}</Button>
           </div>
           {testResult?.key===key&&<p role="status">{testResult.message}</p>}
           {steps(key).map((step,index)=><div key={index} className="flex items-center justify-between gap-2">
@@ -507,7 +507,7 @@ function Activities({s, operate, busy, online}) {
         <Button disabled={!canEdit||profile!==null} onClick={()=>start(m)}>Edit activity</Button>
         <Button disabled={!canEdit||!s.root||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>Open app for setup</Button>
         <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
-        <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility||!m.startup?.length} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
         <Button disabled={!canEdit||profile!==null} onClick={()=>setDeleting(m.id)}>Remove activity</Button>
       </div>
       {deleting===m.id&&<div><p>Remove this profile? The Android app is not uninstalled.</p><Button disabled={!canEdit} onClick={async()=>{if(await operate('deleteProfile',{activity:m.id}))setDeleting(null);}}>Confirm removal</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}

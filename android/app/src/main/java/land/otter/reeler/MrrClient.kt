@@ -119,7 +119,7 @@ class MrrClient(
                     val id = msg.optString("id", "")
                     if (id.isNotEmpty() && !seen.add(id)) return@listen
                     if (seen.size > 256) seen.remove(seen.first())
-                    val command = publicCommand(msg.optString("text"), config.command, config.profiles.filter { it.enabled }.map { it.id }.toSet())
+                    val command = publicCommand(msg.optString("text"), config.command, config.profiles.map { it.id }.toSet())
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (command != null && now - lastReplyAt >= 1500) {
                         lastReplyAt = now

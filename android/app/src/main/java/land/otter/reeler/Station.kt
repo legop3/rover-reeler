@@ -21,7 +21,8 @@ class Station(
     private val context: Context, private val executor: ScheduledExecutorService,
     private val root: RootAccess, private val config: () -> Config, private val rootOk: () -> Boolean,
     private val persist: (Config) -> Unit, private val changed: () -> Unit,
-    private val event: (String, Boolean) -> Unit
+    private val event: (String, Boolean) -> Unit,
+    private val announce: (String) -> Unit
 ) {
     private val scanner = Executors.newSingleThreadExecutor()
     private val worker = Executors.newSingleThreadExecutor()
@@ -72,6 +73,8 @@ class Station(
     private var applications = emptyList<AppChoice>()
     private var nextAppScan = 0L
     private var startupPending = true
+    private var wakeForPreparation = false
+    private var chatRequested: String? = null
     private var setupStatus = ""
     private var setupProfile = ""
     private var video:RootAccess.VideoStream?=null
@@ -96,9 +99,36 @@ class Station(
     }
     private fun installed(m: ActivityProfile) = m.packageId.isNotEmpty() && applications.any { it.packageId == m.packageId }
     private fun available(m: ActivityProfile) = m.enabled && installed(m) && m.buttons.values.any { steps -> steps.any { it.kind!=StepKind.WAIT } }
-    fun modes() = config().profiles.filter { it.enabled }.joinToString("; ") {
-        "${config().command} ${it.id}: ${it.title}" + (if(available(it)) "" else " (setup required)")
-    }.ifBlank { "No enabled activities." }
+    private fun availabilityReason(m:ActivityProfile):String?=when {
+        !m.enabled -> "Disabled by the operator"
+        !installed(m) -> "App not installed"
+        !available(m) -> "No button actions configured"
+        else -> null
+    }
+    private fun activities()=config().profiles.map { ChatActivity(it,available(it),availabilityReason(it).orEmpty()) }
+    private fun blocker():String?=when {
+        !rootOk() -> "Root unavailable; operator must check root"
+        MediaAccess.connected==null -> "Accessibility service disconnected; operator must enable Rover Reeler"
+        config().bindings.size!=Control.entries.size -> "Controller setup incomplete"
+        else -> availabilityReason(mode())
+    }
+    fun modes()=ChatPresentation.modes(config().command,activities(),mode().id)
+    fun chatStatus():String {
+        val m=mode()
+        val state=when {
+            maintenance -> "Paused for maintenance. Operator must press Resume appliance."
+            blocker()!=null -> "Unavailable: ${blocker()}"
+            !power.isInteractive -> "Asleep. Press a physical button to wake."
+            ready -> "Ready. Use the physical buttons."
+            else -> status
+        }
+        val controls=config().bindings.values.count { captures[it.device]?.ready==true }
+        return "${m.title}: $state ($controls/3 physical controls connected)"
+    }
+    fun chatHelp()=ChatPresentation.help(config().command,mode(),chatStatus(),activities())
+    private fun finishChatRequest(message:String) {
+        if(chatRequested==mode().id){chatRequested=null;announce(message)}
+    }
     fun title() = mode().title
     fun saveProfile(profile: ActivityProfile,previousId: String) {
         check(maintenance && !setupBusy()) { "Enter maintenance and finish the current setup operation first" }
@@ -122,6 +152,10 @@ class Station(
             armed=old.armed && old.activity!=id))
         cancel(); setupStatus="Activity removed"; setupProfile=""; changed()
     }
+    private fun prepare(profile:ActivityProfile,service:MediaAccess,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation =
+        ActivityStartup({power.isInteractive},{root.screen(true)},root::launch,service::probe,
+            { p,steps,guard->service.runSequence(p,steps,root,guard) },::now,{Thread.sleep(it)})
+            .prepare(profile,needsStartup,explicitTest,allowed)
     fun setup(id: String, operation: String) {
         check(maintenance && rootOk()) { "Enter maintenance and grant root first" }
         check(!workerBusy) { "Another activity operation is in progress" }
@@ -139,7 +173,7 @@ class Station(
                     MediaResult(Surface.UNKNOWN,if(result.ok) "Launch requested; check the phone screen" else result.message)
                 }
                 "checkActivity" -> service!!.probe(profile)
-                "testStartup" -> service!!.runSequence(profile,profile.startup,root,allowed)
+                "testStartup" -> prepare(profile,service!!,true,true,allowed).result
                 else -> error("Unknown setup operation")
             }
         },{ result -> setupStatus=result.message })
@@ -155,7 +189,7 @@ class Station(
         check(!workerBusy) { "Phone is busy with another operation" }
         check(learning==null && testUntil<=now()) { "Finish controller learning or testing first" }
         val operation=j.getString("operation")
-        val localTeach=operation in setOf("teachPhysical","readyPhysical","testAction") && j.optBoolean("localEditor",false)
+        val localTeach=operation in setOf("teachPhysical","readyPhysical","testAction","testStartup") && j.optBoolean("localEditor",false)
         val packageId=j.optString("packageId","")
         val selected=if(packageId.isNotBlank() && operation !in setOf("gesture","desktopKey","wake","text")) {
             if(now()>=nextAppScan || applications.none { it.packageId==packageId })refreshApps()
@@ -178,7 +212,7 @@ class Station(
             val allowed={ !closed && epoch==token }
             val response=runCatching {
                 check(allowed()) { "Maintenance ended" }
-                if(localTeach) {
+                if(localTeach && operation!="testStartup") {
                     val app=selected ?: error("Choose an app")
                     val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
                     if(!power.isInteractive) { val wake=root.screen(true);check(wake.ok){wake.message};Thread.sleep(400) }
@@ -254,6 +288,15 @@ class Station(
                         val target=service.teachReady(app,point)
                         JSONObject().put("target",target).put("message","Ready screen learned")
                     }
+                    "testStartup" -> {
+                        val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
+                        val app=(selected ?: error("Choose an app")).copy(
+                            readyTarget=j.optString("readyTarget"),startup=ActionStep.sequence(j.optJSONArray("steps")))
+                        val result=prepare(app,service,true,true,allowed)
+                        check(result.ready) { result.result.message }
+                        if(localTeach)Thread.sleep(1600)
+                        JSONObject().put("message","Startup successful: "+result.result.message)
+                    }
                     "testAction" -> {
                         val service=MediaAccess.connected ?: error("Media accessibility service is not connected")
                         val app=selected ?: error("Choose an app")
@@ -294,10 +337,10 @@ class Station(
         config().bindings.size == Control.entries.size && MediaAccess.connected != null && available(mode())
     private fun cancel() {
         epoch++; video?.close(); video=null; presses.reset(); ready = false; nextProbe = 0L; retries = 0
-        lastLaunch = -10000L; startupPending = true
+        lastLaunch = -10000L; startupPending = true; wakeForPreparation=false; chatRequested=null
     }
     fun initialize() {
-        initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; lastPhysical = now(); refreshApps(); changed()
+        initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; wakeForPreparation=!maintenance; lastPhysical = now(); refreshApps(); changed()
     }
     fun configurationChanged() { changed() }
     fun pause(reason: String = "Maintenance") {
@@ -315,18 +358,23 @@ class Station(
         check(available(mode())) { "Select an enabled activity with an installed app and at least one taught button first" }
         if (!config().armed) persist(config().copy(armed = true))
         learning = null; testUntil = 0; releaseCaptures(); cancel()
-        maintenance = false; lastFailure = null; lastPhysical = now()
+        maintenance = false; wakeForPreparation=true; lastFailure = null; lastPhysical = now()
         status = "Preparing ${mode().title}"; event("Resumed ${mode().title}", false); changed()
     }
-    fun select(id: String): String {
-        check(!maintenance || !setupBusy()) { "Finish the current phone setup operation first" }
+    fun select(id: String,publicRequest:Boolean=false): String {
+        check(!maintenance || !setupBusy()) { "The operator is configuring an activity. Try again after maintenance." }
         val next = config().profiles.firstOrNull { it.id==id } ?: error("Activity not found")
         refreshApps()
-        check(available(next)) { "Activity is disabled, missing its app or has no taught buttons" }
-        if (config().activity != id) { persist(config().copy(activity = id)); cancel(); lastFailure = null }
-        status = if (maintenance) "${next.title} selected for resume" else "Preparing ${next.title}"
+        availabilityReason(next)?.let { error("${next.title} unavailable: $it") }
+        val already=config().activity==id
+        if(!already){
+            persist(config().copy(activity=id));cancel();lastFailure=null
+            status=if(maintenance)"Paused for maintenance" else "Preparing ${next.title}"
+        }
+        val blocked=if(maintenance)null else blocker()
+        if(publicRequest && !maintenance && blocked==null && (!already||!ready||!power.isInteractive))chatRequested=id
         changed()
-        return if (maintenance) status else "${next.title} selected. ${if (power.isInteractive) "Preparing activity." else "Will open on the next physical press."}"
+        return ChatPresentation.selected(next.title,maintenance,power.isInteractive,ready,already,blocked)
     }
     fun learn(control: Control, id: String) {
         check(rootOk() && maintenance) { "Enter maintenance before learning controls" }
@@ -460,16 +508,17 @@ class Station(
         if (lastFailure != message) { lastFailure = message; event(message, true) }
         changed()
     }
-    private fun job(work: (() -> Boolean) -> MediaResult, complete: (MediaResult) -> Unit) {
-        if (workerBusy) return
-        workerBusy = true; val token = epoch
+    private fun <T> workerJob(work: (() -> Boolean) -> T,failed:(Throwable)->T,complete:(T)->Unit) {
+        if(workerBusy)return
+        workerBusy=true;val token=epoch
         worker.execute {
-            val allowed = { !closed && epoch == token }
-            val result = runCatching { if (allowed()) work(allowed) else MediaResult(Surface.UNKNOWN, "Cancelled") }
-                .getOrElse { MediaResult(Surface.UNKNOWN, it.message ?: "Activity operation failed") }
-            enqueue { workerBusy = false; if (token == epoch) complete(result); changed() }
+            val allowed={ !closed && epoch==token }
+            val result=runCatching { check(allowed()) { "Cancelled" };work(allowed) }.getOrElse(failed)
+            enqueue { workerBusy=false;if(token==epoch)complete(result);changed() }
         }
     }
+    private fun job(work: (() -> Boolean) -> MediaResult, complete: (MediaResult) -> Unit) =
+        workerJob(work,{ MediaResult(Surface.UNKNOWN,it.message ?: "Activity operation failed") },complete)
     fun tick() {
         if (closed || !initialized) return
         val t = now(); scan(t)
@@ -499,18 +548,14 @@ class Station(
         }
         if (presses.expire(t)) failure("Physical action expired before the activity was ready")
         if (workerBusy) return
-        if (!power.isInteractive) {
-            ready = false
-            if (pending == null) { if (status != "Asleep") { status = "Asleep"; changed() }; return }
-            if (t < nextProbe) return
-            nextProbe = t + 1200; status = "Waking display"
-            job({ allowed ->
-                val result = if (allowed()) root.screen(true) else RootAccess.Result(false, "Cancelled")
-                MediaResult(Surface.UNKNOWN, if (result.ok) "Waking display" else "Wake failed: ${result.message}")
-            }, { status = it.message })
-            return
+        if(!power.isInteractive){
+            ready=false
+            if(pending==null&&!wakeForPreparation){
+                if(status!="Asleep"){status="Asleep";changed()}
+                return
+            }
         }
-        if (pending == null && t - lastPhysical >= config().idleSeconds * 1000L) {
+        if (!wakeForPreparation && pending == null && t - lastPhysical >= config().idleSeconds * 1000L) {
             if (t < nextSleep) return
             nextSleep = t + 5000; ready = false
             job({ allowed ->
@@ -532,46 +577,38 @@ class Station(
             })
             return
         }
-        val navigate = retries < 3 && t - lastLaunch >= 5000
+        val canPrepare=retries<3 && t-lastLaunch>=1500
         val needsStartup=startupPending
-        job({ allowed ->
-            val probe = service.probe(m)
-            if (probe.surface == Surface.OTHER && navigate && allowed()) {
-                val launch = root.launch(m)
-                MediaResult(Surface.OTHER, if (launch.ok) "Opening ${m.title}" else "App launch failed: ${launch.message}")
-            } else if (navigate && needsStartup && allowed() && m.startup.isNotEmpty() &&
-                (probe.surface == Surface.HOME || (probe.surface == Surface.READY && m.readyTarget.isBlank()))) {
-                val result=service.runSequence(m,m.startup,root,allowed)
-                result.copy(message = "Startup: ${result.message}")
-            } else probe
-        }, { result ->
-            ready = result.surface == Surface.READY; status = result.message
-            val startupRan = result.message.startsWith("Startup:")
-            if (result.surface == Surface.OTHER) startupPending=true
-            if (startupRan) {
-                startupPending=false
-                if (!result.completed) {
-                    pause("Startup navigation failed")
-                    failure(result.message)
-                    return@job
+        val wasReady=ready
+        if(!canPrepare && !wasReady)return
+        workerJob({ allowed ->
+            // A ready activity is only probed. Recovery or initial startup
+            // shares the same wake, launch, navigation and readiness workflow
+            // used by both saved and draft startup tests.
+            val probe=if(power.isInteractive)service.probe(m) else MediaResult(Surface.UNKNOWN,"Display asleep")
+            if(wasReady && probe.surface==Surface.READY)Preparation(probe.copy(completed=true))
+            else if(!canPrepare)Preparation(probe,retryable=true)
+            else prepare(m,service,needsStartup||wasReady,false,allowed)
+        },{ Preparation(MediaResult(Surface.UNKNOWN,it.message ?: "Activity preparation failed")) }) { result ->
+            ready=result.ready;status=result.result.message
+            if(ready){
+                startupPending=false;wakeForPreparation=false;lastFailure=null;retries=0
+                finishChatRequest("${m.title} is ready. Drive up and use the physical buttons.")
+            }else if(result.retryable){
+                startupPending=true;lastLaunch=now();retries++
+                if(retries>=3){
+                    val reason=result.result.message
+                    finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
+                    pause("Activity startup failed");failure(reason)
                 }
+            }else{
+                val reason=result.result.message
+                finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
+                pause("Activity startup failed");failure(reason)
             }
-            if (ready && m.readyTarget.isNotBlank()) {
-                // A verified ready screen can be recovered once if it is later lost.
-                startupPending=true
-            } else if (ready && m.startup.isEmpty()) startupPending=false
-            else if (ready && startupPending && m.startup.isNotEmpty()) ready=false
-            if (ready) { lastFailure = null; retries = 0 }
-            if (result.message.startsWith("Opening ") || result.message.startsWith("App launch failed") || result.message.startsWith("Startup:")) { lastLaunch = now(); retries++ }
-            if (result.surface == Surface.BLOCKED) { pause("Media app needs human attention"); failure("Media app needs human attention") }
-            else if (retries >= 3 && !ready && now() - lastLaunch > 5000) {
-                pause("Media activity could not be restored"); failure("Media activity could not be restored; use maintenance to recover")
-            } else if (result.surface in setOf(Surface.UNKNOWN,Surface.HOME) && pending == null && now() - lastPhysical > 15000) {
-                failure("Activity screen not ready; check the configured ready-screen target in maintenance")
-            }
-        })
+        }
     }
-    fun stats() = "$accepted accepted physical presses; $dispatched media actions requested since service start."
+    fun stats() = "${mode().title} selected. Since Reeler started: $accepted accepted physical button presses; $dispatched action requests sent to apps. These are not confirmed likes or other app outcomes."
     fun json(): JSONObject {
         val m = mode(); val online = inventory.map { it.id }.toSet()
         return JSONObject().put("maintenance", maintenance).put("armed", config().armed)

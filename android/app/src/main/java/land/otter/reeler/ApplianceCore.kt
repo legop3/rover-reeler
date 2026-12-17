@@ -34,7 +34,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
     private var devices = JSONArray()
     private val mrr = MrrClient(executor, ::publish, ::log, ::reportProblems, ::answer)
     private val station = Station(context, executor, root, { config }, { rootOk && root.alive && configError == null },
-        ::persistStation, ::stationChanged, ::stationEvent)
+        ::persistStation, ::stationChanged, ::stationEvent, mrr::send)
     @Volatile private var snapshot = "{}"
     @Volatile private var closed = false
 
@@ -118,7 +118,11 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             try { check(configError==null) { "Configuration needs recovery" }; station.desktop(j,result) }
             catch(e:Exception) { result.completeExceptionally(e) }
         }
-        val timeout=if(localEditor && j.optString("operation") in setOf("teachPhysical","readyPhysical","testAction"))90L else 30L
+        val timeout=when {
+            j.optString("operation")=="testStartup" -> 60L
+            localEditor && j.optString("operation") in setOf("teachPhysical","readyPhysical","testAction") -> 90L
+            else -> 30L
+        }
         return result.get(timeout,TimeUnit.SECONDS).toString()
     }
 
@@ -181,14 +185,14 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         if (config.alerts) (tracker.problems() + station.problems()).takeIf { it.isNotEmpty() }?.let { mrr.send(it.joinToString(" ")) }
     }
     private fun answer(command: String): String = when (command) {
-        "status" -> "${station.title()}: ${station.json().optString("status")}. " +
+        "status" -> station.chatStatus()+"\n" +
             "Battery ${battery.percent?.let { "$it%" } ?: "unknown"}, " +
             (if (battery.charging) "charging" else if (battery.plugged) "external power connected" else "on battery") +
-            ". ${config.bindings.size}/3 controls learned. " + station.problems().joinToString(" ")
+            ". " + station.problems().joinToString(" ")
         "modes" -> station.modes()
         "stats" -> station.stats()
-        "help" -> "${config.command} modes, status, stats. Select an enabled activity by its configured chat command. Physical controls only."
-        else -> runCatching { station.select(command) }.getOrElse { it.message ?: "Activity unavailable" }
+        "help" -> station.chatHelp()
+        else -> runCatching { station.select(command,publicRequest=true) }.getOrElse { it.message ?: "Activity unavailable" }
     }
     private fun log(message: String) {
         events.addFirst(JSONObject().put("time", System.currentTimeMillis()).put("message", message.take(300)))
