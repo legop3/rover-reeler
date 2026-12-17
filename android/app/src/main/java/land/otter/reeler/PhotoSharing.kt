@@ -118,12 +118,12 @@ internal class PhotoSharing(
         if(record.server!=c.server)return null
         return c.profiles.firstOrNull { it.id==record.profile && it.kind==ActivityKind.PHOTO_BOOTH && it.photo.sharing }?.photo
     }
-    fun retry(id:String){
+    fun retry(id:String,reupload:Boolean=false){
         val old=library.get(id) ?: error("Photo not found")
         val c=config()
         check(c.server.isNotEmpty()){"Configure the MRR server first"}
         check(c.profiles.any { it.id==old.profile && it.kind==ActivityKind.PHOTO_BOOTH && it.photo.sharing }){"Enable photo sharing in this photo's activity first"}
-        library.retry(id,c.server);changed()
+        library.retry(id,c.server,reupload);changed()
     }
     fun tick(){
         if(closed||busy)return

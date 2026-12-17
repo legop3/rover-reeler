@@ -528,7 +528,7 @@ function PhotoBoothSettings({value,onChange,capabilities,disabled}) {
   </>;
 }
 function PhotoGallery({s,operate,busy,online}) {
-  const [deleting,setDeleting]=useState(null),[retrying,setRetrying]=useState(null),[viewing,setViewing]=useState(null);
+  const [deleting,setDeleting]=useState(null),[retrying,setRetrying]=useState(null),[viewing,setViewing]=useState(null),[reupload,setReupload]=useState(false);
   const [offset,setOffset]=useState(0),[older,setOlder]=useState(null),[pageError,setPageError]=useState('');
   const photos=s?.photos;
   const pageSize=photos?.pageSize||24,total=photos?.total||0;
@@ -558,7 +558,8 @@ function PhotoGallery({s,operate,busy,online}) {
     {!total&&<Muted>No photos captured yet.</Muted>}
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
       {items.map(photo=><div className="border border-neutral-700 rounded p-2 space-y-2" key={photo.id}>
-        {photo.downloadable?<button type="button" className="block w-full" onClick={()=>setViewing(photo.id)}><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={'/api/photos/'+photo.id+'.jpg'}/></button>:<Muted>{photo.storage==='HOSTED'?'Hosted only. No local image was saved.':'No retained local image.'}</Muted>}
+        {(photo.downloadable||photo.url)&&<button type="button" className="block w-full" onClick={()=>setViewing(photo.downloadable?'/api/photos/'+photo.id+'.jpg':photo.url)}><img className="w-full max-h-64 object-contain bg-black" loading="lazy" alt="Captured booth photo" src={photo.downloadable?'/api/photos/'+photo.id+'.jpg':photo.url}/></button>}
+        {!photo.downloadable&&<Muted>{photo.storage==='HOSTED'?'Hosted only. No local image was saved.':'No retained local image.'}</Muted>}
         <p className="text-sm">{photo.title} · {new Date(photo.created).toLocaleString()}</p>
         <p className="font-semibold">{status[photo.state]||photo.state}</p>
         {photo.storage==='MEMORY'&&<Muted>Temporary memory only. Not saved to disk.</Muted>}
@@ -566,16 +567,18 @@ function PhotoGallery({s,operate,busy,online}) {
         {photo.url&&<a className="text-sm break-all" href={photo.url} target="_blank" rel="noreferrer">Hosted image</a>}
         <div className="flex flex-wrap gap-2">
           {photo.downloadable&&<a className="button-dark px-3 py-2 text-sm" href={'/api/photos/'+photo.id+'.jpg?download=1'} download={'reeler-'+photo.id+'.jpg'}>Download</a>}
-          {(photo.downloadable||photo.url)&&['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED','SHARED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setRetrying(photo.id)}>{photo.state==='SHARED'?'Send to chat again':'Share / retry'}</Button>}
+          {(photo.downloadable||photo.url)&&['LOCAL','FAILED','UNCERTAIN','QUEUED','UPLOADED','SHARED'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>{setRetrying(photo.id);setReupload(false);}}>{photo.state==='SHARED'?'Send to chat again':'Share / retry'}</Button>}
           {!['UPLOADING','POSTING'].includes(photo.state)&&<Button disabled={!canEdit} onClick={()=>setDeleting(photo.id)}>{photo.downloadable?'Delete local copy':'Remove record'}</Button>}
         </div>
-        {retrying===photo.id&&<div className="space-y-2"><Muted>Share to the currently configured MRR server using this activity's hosting settings. If delivery was uncertain, check the host and chat first; a retry could post a duplicate.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('retryPhoto',{id:photo.id}))setRetrying(null);}}>Confirm share</Button> <Button onClick={()=>setRetrying(null)}>Cancel</Button></div>}
+        {retrying===photo.id&&<div className="space-y-2"><Muted>Share to the currently configured MRR server using this activity's hosting settings. If delivery was uncertain, check the host and chat first; a retry could post a duplicate.</Muted>
+          {photo.downloadable&&photo.url&&<Check label="Upload a new copy (if the hosted link expired)" checked={reupload} onChange={setReupload}/>}
+          <Button disabled={!canEdit} onClick={async()=>{if(await operate('retryPhoto',{id:photo.id,reupload}))setRetrying(null);}}>Confirm share</Button> <Button onClick={()=>setRetrying(null)}>Cancel</Button></div>}
         {deleting===photo.id&&<div className="space-y-2"><Muted>Remove this photo from Reeler permanently? Hosted copies are not removed.</Muted><Button disabled={!canEdit} onClick={async()=>{if(await operate('deletePhoto',{id:photo.id}))setDeleting(null);}}>Confirm deletion</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
       </div>)}
     </div>
     {viewing&&<div role="dialog" aria-label="Full-size photo" className="fixed inset-0 z-50 flex flex-col bg-black p-2">
       <Button onClick={()=>setViewing(null)}>Close photo</Button>
-      <img className="min-h-0 flex-1 w-full object-contain" alt="Full-size captured photo" src={'/api/photos/'+viewing+'.jpg'}/>
+      <img className="min-h-0 flex-1 w-full object-contain" alt="Full-size captured photo" src={viewing}/>
     </div>}
     {total>pageSize&&<div className="flex flex-wrap items-center gap-2">
       <Button disabled={current===0} onClick={()=>setOffset(Math.max(0,current-pageSize))}>Newer photos</Button>

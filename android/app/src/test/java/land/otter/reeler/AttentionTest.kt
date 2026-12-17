@@ -25,5 +25,9 @@ class AttentionTest {
         assertEquals(1,Audience.from(node).undockedDrivers)
         assertEquals(3,Audience.from(node).users)
         assertFalse(Audience.from(null).connected)
+        val docked=Audience.from(com.fasterxml.jackson.databind.ObjectMapper().readTree("""{"roster":[{"id":"r","name":"Rover","roverState":{"docked":true}}],"users":[{"role":"driver","roverId":"r","nickname":"Player","socketId":"s"}]}"""))
+        assertEquals("Player (Rover)",docked.requester("s"))
+        assertNull(docked.requester("other"))
+        assertFalse(AttentionCycle().due(0,AttentionSettings(attract=true),docked))
     }
 }

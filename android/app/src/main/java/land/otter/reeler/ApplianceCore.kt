@@ -92,7 +92,7 @@ class ApplianceCore internal constructor(private val context: Context, private v
         return true
     }
     fun state(): String = snapshot
-    fun configBackup():String=JSONObject().put("backupVersion",1).put("config",JSONObject(snapshot).getJSONObject("config")).toString(2)
+    fun configBackup():String=ConfigBackup.export(JSONObject(snapshot).getJSONObject("config")).toString(2)
     internal fun photoSource(id:String)=photos.source(id)
     fun photoPage(offset:Int)=photos.json(offset).toString()
     fun save(raw: String): String {
@@ -131,9 +131,10 @@ class ApplianceCore internal constructor(private val context: Context, private v
     fun operate(raw: String): String {
         val j = JSONObject(raw)
         return executor.submit<String> {
-            check(configError == null) { "Existing configuration needs recovery" }
+            val operation=j.getString("operation")
+            check(configError == null||operation=="restoreConfig") { "Existing configuration needs recovery" }
             check(!updater.installing) { "Reeler update in progress" }
-            when (j.getString("operation")) {
+            when (operation) {
                 "checkUpdate" -> updater.checkNow()
                 "installUpdate" -> { check(rootOk&&root.alive){"Grant root before installing an update"};updater.requestInstall() }
                 "cancelUpdate" -> updater.cancelPending()
@@ -150,19 +151,17 @@ class ApplianceCore internal constructor(private val context: Context, private v
                 "test" -> station.test()
                 "restoreConfig" -> {
                     check(station.canRestoreConfig()) { "Enter maintenance and finish setup before restoring" }
-                    val backup=j.getJSONObject("backup")
-                    require(backup.getInt("backupVersion")==1) { "Unsupported backup version" }
-                    val data=backup.getJSONObject("config")
-                    require(listOf("server","nickname","command","profiles","bindings","profileSchema").all(data::has)) { "Incomplete configuration backup" }
-                    val restored=Config.parse(data).copy(armed=false)
-                    persistStation(restored)
+                    val restored=ConfigBackup.restore(j.getJSONObject("backup"))
+                    store.save(restored)
+                    config=restored;configError=null
+                    mrr.configure(config,rootOk&&root.alive)
                     station.configurationChanged()
                     tracker.update(battery,config)
                     repairPermissions(force=true)
                     log("Configuration restored in maintenance")
                 }
                 "beacon" -> check(station.beacon().startsWith("Beacon started")) { "Beacon unavailable or cooling down" }
-                "retryPhoto" -> sharing.retry(j.getString("id"))
+                "retryPhoto" -> sharing.retry(j.getString("id"),j.optBoolean("reupload",false))
                 "deletePhoto" -> photos.delete(j.getString("id"))
                 else -> throw IllegalArgumentException("Unknown station operation")
             }

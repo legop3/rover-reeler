@@ -72,6 +72,29 @@ data class Config(
     }
 }
 
+/** Backups are complete documents, unlike the ordinary settings patch.
+ * Reject truncation or malformed types before the atomic replacement. */
+internal object ConfigBackup {
+    fun export(config:JSONObject)=JSONObject().put("backupVersion",1).put("config",config)
+    fun restore(backup:JSONObject):Config {
+        require(backup.optInt("backupVersion",-1)==1) { "Unsupported backup version" }
+        val data=backup.getJSONObject("config")
+        val strings=listOf("server","nickname","command","activity","powerAnnouncements")
+        val booleans=listOf("alerts","overlay","armed","feedback","autoUpdate")
+        val numbers=listOf("lowBattery","criticalBattery","hotBattery","idleSeconds","profileSchema")
+        require(strings.all { data.opt(it) is String }&&booleans.all { data.opt(it) is Boolean }&&
+            numbers.all { data.opt(it) is Number }&&data.optJSONArray("profiles")!=null&&data.optJSONObject("bindings")!=null) { "Incomplete or invalid configuration backup" }
+        require(data.getInt("profileSchema")==2) { "Unsupported activity profile schema" }
+        val bindings=data.getJSONObject("bindings")
+        require(bindings.keys().asSequence().all { key->Control.entries.any { it.name==key }&&bindings.optJSONObject(key)!=null }) { "Invalid controller bindings" }
+        val parsed=Config.parse(data)
+        require(data.getString("activity").isEmpty()||parsed.activity==data.getString("activity")) { "Backup selected activity is missing" }
+        // Restoring to another phone must never arm physical input until the
+        // operator has confirmed the actual hardware and permissions.
+        return parsed.copy(armed=false)
+    }
+}
+
 class ConfigStore(file: File) {
     private val atomic = AtomicFile(file)
     fun load(): Config {

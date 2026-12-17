@@ -87,7 +87,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
         newFixedLengthResponse(status, mime, text).apply {
             addHeader("Cache-Control", "no-store")
             addHeader("X-Content-Type-Options", "nosniff")
-            addHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+            addHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https://files.catbox.moe https://i.ibb.co; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
             addHeader("X-Frame-Options", "DENY")
         }
 }

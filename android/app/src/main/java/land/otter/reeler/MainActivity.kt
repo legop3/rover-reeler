@@ -33,7 +33,7 @@ class MainActivity : Activity() {
             // Browser-local theme preferences; appliance settings remain server-owned.
             settings.domStorageEnabled = true
             webChromeClient=object:WebChromeClient(){
-                override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {
+                override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:WebChromeClient.FileChooserParams):Boolean {
                     chooser?.onReceiveValue(null);chooser=callback
                     try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE),101) }
                     catch(e:Exception){chooser=null;callback.onReceiveValue(null)}
@@ -43,7 +43,7 @@ class MainActivity : Activity() {
             setDownloadListener { url,_,_,_,_ ->
                 val uri=Uri.parse(url)
                 val path=uri.path.orEmpty()
-                if(url.startsWith(home)&&(path=="/api/config/backup"||path.matches(Regex("/api/photos/[a-f0-9]{32}\\\\.jpg")))){
+                if(url.startsWith(home)&&(path=="/api/config/backup"||path.matches(Regex("""/api/photos/[a-f0-9]{32}\.jpg""")))){
                     downloadUrl=url
                     val name=if(path.endsWith("/backup"))"reeler-config.json" else "reeler-"+path.substringAfterLast('/')
                     try { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType(if(path.endsWith("/backup"))"application/json" else "image/jpeg")

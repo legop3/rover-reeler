@@ -12,6 +12,14 @@ class FeatureWaveTest {
         assertEquals(PhotoStrip.Layout(2,2),PhotoStrip.layout(3,true))
         assertEquals(PhotoStrip.Layout(1,4),PhotoStrip.layout(4,false))
     }
+    @Test fun backupPreservesSettingsButNeverArmsRestoredPhone(){
+        val p=ActivityProfile("photo","Photo Booth","",kind=ActivityKind.PHOTO_BOOTH,idleSeconds=90)
+        val c=Config(server="https://mrr.example",profiles=listOf(p),activity=p.id,armed=true,attention=AttentionSettings(attract=true))
+        val backup=ConfigBackup.export(c.json())
+        assertEquals(c.copy(armed=false),ConfigBackup.restore(backup))
+        val invalid=ConfigBackup.export(c.json().apply { remove("bindings") })
+        try{ConfigBackup.restore(invalid);fail("Incomplete backup accepted")}catch(_:IllegalArgumentException){}
+    }
     @Test fun sharedPhotoCanBeExplicitlyQueuedAgain(){
         val dir=java.nio.file.Files.createTempDirectory("reeler-resend").toFile()
         try{
@@ -22,6 +30,9 @@ class FeatureWaveTest {
             lib.retry(saved.id,"https://mrr.example")
             assertEquals(PhotoState.UPLOADED,lib.get(saved.id)?.state)
             assertEquals("https://files.catbox.moe/a.jpg",lib.get(saved.id)?.url)
+            lib.retry(saved.id,"https://mrr.example",reupload=true)
+            assertEquals(PhotoState.QUEUED,lib.get(saved.id)?.state)
+            assertEquals("",lib.get(saved.id)?.url)
         }finally{dir.deleteRecursively()}
     }
 }

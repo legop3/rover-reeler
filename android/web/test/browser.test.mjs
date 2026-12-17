@@ -27,7 +27,7 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
   let saves = 0, checks = 0, captures=0, taught=0, launches=0, inspected=0, burstVideo=null, activeGestures=0, booths=0;
   const learnedDevices=[], updateOperations=[];
   const server = createServer(async (req, res) => {
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://files.catbox.moe https://i.ibb.co; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.url === '/api/state' && req.method === 'GET') {
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(state)); return;
@@ -260,9 +260,17 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('1. Click Play',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Add swipe up',exact:true}).click();
     await page.getByText('2. Swipe up',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'Record position / swipe'}).click();
+    const positionMode=page.getByRole('button',{name:'Record position / swipe'});
+    await positionMode.click();
+    await page.waitForFunction(()=>document.querySelector('button[aria-pressed="true"]')?.textContent==='Record position / swipe'||Array.from(document.querySelectorAll('button[aria-pressed="true"]')).some(b=>b.textContent==='Record position / swipe'));
     await page.locator('video[aria-label="Live phone screen"][aria-disabled="false"]').waitFor();
-    await preview.click();
+    // A stream reconnect between pointer-down and pointer-up is deliberately
+    // ignored by the app. Retry the test's tap only if no request was accepted.
+    for(let attempt=0;attempt<3&&taught===0;attempt++){
+      await preview.click();
+      try { await page.getByText('3. Tap position',{exact:true}).waitFor({timeout:1500}); }
+      catch(e){if(taught>0)throw e;}
+    }
     await page.getByText('3. Tap position',{exact:true}).waitFor();
     assert.equal(taught,1);
     await page.getByRole('button',{name:'Test front left',exact:true}).click();

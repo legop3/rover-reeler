@@ -185,11 +185,12 @@ internal class PhotoLibrary(private val dir:File) {
         remember(next)
         return next
     }
-    @Synchronized fun retry(id:String,server:String) {
+    @Synchronized fun retry(id:String,server:String,reupload:Boolean=false) {
         update(id){old->
             check(old.state in setOf(PhotoState.FAILED,PhotoState.UNCERTAIN,PhotoState.LOCAL,PhotoState.QUEUED,PhotoState.UPLOADED,PhotoState.SHARED)){"Photo is busy"}
-            check(old.url.isNotEmpty()||source(id)!=null){"No retained image to retry"}
-            old.copy(server=server,state=if(old.url.isEmpty())PhotoState.QUEUED else PhotoState.UPLOADED,detail="",publishAfter=0L)
+            check(if(reupload)source(id)!=null else old.url.isNotEmpty()||source(id)!=null){"No retained image to retry"}
+            val url=if(reupload)"" else old.url
+            old.copy(server=server,url=url,state=if(url.isEmpty())PhotoState.QUEUED else PhotoState.UPLOADED,detail="",publishAfter=0L)
         }
     }
     @Synchronized fun delete(id:String) {

@@ -215,6 +215,7 @@ internal class Station(
         val old=config()
         check(previousId.isEmpty() || old.profiles.any { it.id == previousId }) { "Activity no longer exists" }
         check(old.profiles.none { it.id == profile.id && it.id != previousId }) { "Chat command already in use" }
+        check(profile.id!="beacon"||previousId=="beacon") { "Beacon is a built-in chat command" }
         check(previousId.isNotEmpty() || old.profiles.size < 24) { "At most 24 activities" }
         check(profile.packageId.isEmpty() || profile.packageId != context.packageName) { "Reeler itself cannot be an external activity" }
         check(!profile.enabled || hasActions(profile)) { "Teach at least one physical button before enabling" }
