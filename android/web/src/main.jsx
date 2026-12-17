@@ -26,8 +26,8 @@ const Input = ({ value, onChange, ...props }) => <input className="field-input m
 const Check = ({ label, checked, onChange, disabled }) => <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-5" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />{label}</label>;
 const Muted = ({ children }) => <p className="text-sm text-slate-400">{children}</p>;
 const editable = config => Object.fromEntries(['server', 'nickname', 'command', 'alerts', 'lowBattery',
-  'criticalBattery', 'hotBattery', 'overlay', 'idleSeconds', 'feedback'].map(key => [key, config[key] ??
-    ({ idleSeconds: 120, feedback: true })[key]]));
+  'criticalBattery', 'hotBattery', 'overlay', 'idleSeconds', 'feedback', 'powerAnnouncements'].map(key => [key, config[key] ??
+    ({ idleSeconds: 120, feedback: true, powerAnnouncements: 'ALL' })[key]]));
 function readTheme() {
   try { return normalizePageThemeKey(localStorage.getItem('reeler-theme')); } catch { return 'black'; }
 }
@@ -135,7 +135,15 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
         <Muted>Chat commands: {draft.command} shows the current activity, physical button actions and exact activity commands. Use {draft.command} status for availability, {draft.command} modes for the activity list and {draft.command} stats for usage. Resume maintenance here, not in chat.</Muted>
       </Card>
       <Card title="Health alerts">
-        <Check label="Announce battery and charging transitions in MRR chat" checked={draft.alerts} onChange={v => edit('alerts', v)} />
+        <Check label="Announce appliance health in MRR chat" checked={draft.alerts} onChange={v => edit('alerts', v)} />
+        <Field label="Power announcements">
+          <select className="field-input px-2 py-2" value={draft.powerAnnouncements} disabled={!draft.alerts} onChange={e=>edit('powerAnnouncements',e.target.value)}>
+            <option value="ALL">All power and charging changes</option>
+            <option value="PLUGGED_IN">Only when plugged in</option>
+            <option value="OFF">Disabled</option>
+          </select>
+        </Field>
+        <Muted>Plugged-in only sends one message when external power returns. Unplugging and charging-state changes remain in diagnostics. Battery level and temperature warnings are independent of this selection.</Muted>
         <div className="grid sm:grid-cols-3 gap-3">
           {[
             ['lowBattery', 'Low battery (%)', 2, 80],
@@ -149,11 +157,12 @@ function Settings({ s, draft, edit, save, discard, busy, dirty, online }) {
       <Card title="Display and sound">
         <Field label="Idle timeout (seconds)"><Input name="idleSeconds" type="number" min={15} max={86400} required
           value={draft.idleSeconds} onChange={v => edit('idleSeconds', v === '' ? '' : Number(v))} /></Field>
-        <Muted>The timer measures physical rover input, not video playback. The next accepted press wakes the display and performs its action when ready.</Muted>
+        <Muted>Physical input resets the idle timer. Live screen viewing and photo capture hold the display. The first press after sleep only wakes the phone; press again once the activity is ready.</Muted>
         <Check label="Play sound feedback on accepted physical presses" checked={draft.feedback} onChange={v => edit('feedback', v)} />
       </Card>
       <Card title="Onscreen controls">
-        <Check label="Show floating maintenance / resume button" checked={draft.overlay} onChange={v => edit('overlay', v)} />
+        <Check label="Show appliance status and floating maintenance / resume button" checked={draft.overlay} onChange={v => edit('overlay', v)} />
+        <Muted>Shows sleep countdowns, activity preparation, and MRR chat instructions on the phone. Hidden during normal activity use and remote screen operation.</Muted>
         <Muted>{s?.overlayAvailable ? 'Overlay permission granted.' : 'Overlay permission unavailable. Check root.'}</Muted>
       </Card>
     </fieldset>
@@ -785,7 +794,6 @@ function App() {
             className={(p === page ? 'button-dark' : 'surface') + ' px-3 py-2 text-sm'} onClick={() => setPage(p)}>{p}{p === 'Settings' && dirty ? ' *' : ''}</button>)}
         </nav>
       </CardFrame>
-      <InstalledBuild s={s} operate={operate} busy={busy} online={online} dirty={dirty}/>
       {newBuild&&<Card title="Updated interface"><Muted>A new Reeler build is running. Save or discard your edits, then reload the interface.</Muted><Button disabled={dirty||busy} onClick={()=>window.location.reload()}>Reload interface</Button></Card>}
       {error && <Card title="Connection error"><p role="alert" className="text-red-300 text-sm">{error}</p></Card>}
       {notice && <Card title="Configuration"><p role="status" className="text-sm">{notice}</p></Card>}
@@ -795,6 +803,7 @@ function App() {
       {page === 'Phone screen' && <RemoteDesktop s={s} operate={operate} busy={busy} online={online} />}
       {page === 'Settings' && <Settings s={s} draft={draft} edit={(key, value) => setDraft(current => ({ ...current, [key]: value }))}
         save={save} discard={() => setDraft({ ...saved })} busy={busy} dirty={dirty} online={online} />}
+      {page === 'Settings' && <InstalledBuild s={s} operate={operate} busy={busy} online={online} dirty={dirty}/>}
       {page === 'Diagnostics' && <Diagnostics s={s} />}
       <footer className="panel-muted p-2 bg-neutral-900">Trusted local network only. Anyone who can reach this interface can change appliance settings.</footer>
     </div>

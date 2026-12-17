@@ -5,6 +5,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URI
 
+enum class PowerAnnouncements { ALL, PLUGGED_IN, OFF }
+
 data class Config(
     val server: String = "",
     val nickname: String = "Reeler",
@@ -20,11 +22,12 @@ data class Config(
     val feedback: Boolean = true,
     val bindings: Map<Control, Binding> = emptyMap(),
     val profiles: List<ActivityProfile> = emptyList(),
-    val autoUpdate:Boolean = false
+    val autoUpdate:Boolean = false,
+    val powerAnnouncements:PowerAnnouncements = PowerAnnouncements.ALL
 ) {
     fun json() = JSONObject().apply {
         put("server", server); put("nickname", nickname); put("command", command)
-        put("alerts", alerts); put("lowBattery", lowBattery); put("criticalBattery", criticalBattery)
+        put("alerts", alerts); put("powerAnnouncements",powerAnnouncements.name); put("lowBattery", lowBattery); put("criticalBattery", criticalBattery)
         put("hotBattery", hotBattery); put("overlay", overlay)
         put("profileSchema", 2)
         put("profiles", org.json.JSONArray(profiles.map { it.json() }))
@@ -62,7 +65,7 @@ data class Config(
             require(bindings.values.map { it.device to it.input }.distinct().size == bindings.size) { "Each physical control must be unique" }
             return Config(server, nickname, command, j.optBoolean("alerts", true), low, critical, hot,
                 j.optBoolean("overlay", true), activity, j.optBoolean("armed", false) && savedActivity==activity && activity.isNotEmpty(), idle,
-                j.optBoolean("feedback", true), bindings.toMap(), profiles,j.optBoolean("autoUpdate",false))
+                j.optBoolean("feedback", true), bindings.toMap(), profiles,j.optBoolean("autoUpdate",false),PowerAnnouncements.valueOf(j.optString("powerAnnouncements","ALL")))
         }
     }
 }

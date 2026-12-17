@@ -91,14 +91,15 @@ class CoreTest {
             JSONObject().put("server", "file:///tmp/test"),
             JSONObject().put("server", "https://user:pass@example.org"),
             JSONObject().put("criticalBattery", 30).put("lowBattery", 20),
-            JSONObject().put("command", "reeler reboot")
+            JSONObject().put("command", "reeler reboot"),
+            JSONObject().put("powerAnnouncements","INVALID")
         )) {
             try { Config.parse(bad); fail("Invalid configuration accepted") } catch (_: IllegalArgumentException) {}
         }
     }
     @Test fun batteryThresholdsDoNotFlood() {
         val tracker = HealthTracker()
-        fun level(p: Int) = tracker.update(BatteryReading(p, false, false, 30.0), Config())
+        fun level(p: Int) = tracker.update(BatteryReading(p, false, false, 30.0), Config()).map { it.message }
         assertTrue(level(50).isEmpty())
         assertEquals(listOf("Battery low (20%)."), level(20))
         assertTrue(level(21).isEmpty())
@@ -107,6 +108,31 @@ class CoreTest {
         assertEquals(listOf("Battery low (8%)."), level(8))
         assertEquals(listOf("Battery recovered (23%)."), level(23))
         assertTrue(tracker.problems().isEmpty())
+    }
+    @Test fun powerAnnouncementsAreIndependentFromHealthAndPreserveLogs(){
+        for(mode in PowerAnnouncements.entries){
+            val tracker=HealthTracker();val config=Config(powerAnnouncements=mode)
+            assertEquals(config,Config.parse(config.json()))
+            assertTrue(tracker.update(BatteryReading(50,false,false,30.0),config).isEmpty())
+            val plugged=tracker.update(BatteryReading(50,true,true,30.0),config)
+            assertEquals(listOf("External power connected.","Charging started."),plugged.map { it.message })
+            assertEquals(when(mode){
+                PowerAnnouncements.ALL->listOf("External power connected.","Charging started.")
+                PowerAnnouncements.PLUGGED_IN->listOf("Charging started.")
+                PowerAnnouncements.OFF->emptyList()
+            },plugged.mapNotNull { it.chatMessage(config) })
+            val unplug=tracker.update(BatteryReading(19,false,false,46.0),config)
+            val messages=unplug.mapNotNull { it.chatMessage(config) }
+            assertTrue(messages.contains("Battery low (19%)."))
+            assertTrue(messages.any { it.startsWith("Battery temperature high") })
+            assertEquals(mode==PowerAnnouncements.ALL,messages.contains("External power disconnected."))
+            assertTrue(unplug.mapNotNull { it.chatMessage(config.copy(alerts=false)) }.isEmpty())
+            val full=tracker.update(BatteryReading(100,true,false,30.0),config)
+            assertEquals(mode!=PowerAnnouncements.OFF,full.mapNotNull { it.chatMessage(config) }.contains("External power connected."))
+            val starts=tracker.update(BatteryReading(99,true,true,30.0),config)
+            assertEquals(mode==PowerAnnouncements.ALL,starts.mapNotNull { it.chatMessage(config) }.contains("Charging started."))
+        }
+        assertEquals(PowerAnnouncements.ALL,Config.parse(JSONObject()).powerAnnouncements)
     }
     @Test fun reportsExistingProblemOnReconnect() {
         val tracker = HealthTracker()

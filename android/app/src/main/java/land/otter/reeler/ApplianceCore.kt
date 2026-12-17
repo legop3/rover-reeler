@@ -18,7 +18,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** Single owner of configuration, status and MRR lifecycle. */
-class ApplianceCore(private val context: Context, private val overlayChanged: (Boolean, Boolean) -> Unit) {
+class ApplianceCore internal constructor(private val context: Context, private val overlayChanged: (PhoneOverlay?) -> Unit) {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val rootWorker = Executors.newSingleThreadExecutor()
     private val store = ConfigStore(File(context.filesDir, "config.json"))
@@ -46,6 +46,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         ::persistStation, ::stationChanged, ::stationEvent, mrr::send, booth)
     private val updater=AppUpdater(context,root,::enqueue,::publish,{config.autoUpdate},
         ::updateBlocker,::suspendForUpdate,station::resumeAfterUpdateFailure,::log)
+    private var lastOverlay:PhoneOverlay?=null
     @Volatile private var snapshot = "{}"
     @Volatile private var closed = false
 
@@ -63,7 +64,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }, 3, 3, TimeUnit.SECONDS)
         executor.scheduleWithFixedDelay({
             if(!updater.installing){
-                try { station.tick() } catch (e: Exception) { log("Station operation failed: ${e.message}"); publish() }
+                try { station.tick();updateOverlay() } catch (e: Exception) { log("Station operation failed: ${e.message}"); publish() }
                 try { sharing.tick() } catch(e:Exception) { log("Photo sharing operation failed");publish() }
             }
             try { updater.tick() } catch(e:Exception) { log("Update operation failed: ${e.message}");publish() }
@@ -228,7 +229,10 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }
     }
 
-    private fun updateOverlay() = overlayChanged(rootOk && config.overlay && Settings.canDrawOverlays(context), station.maintenance)
+    private fun updateOverlay() {
+        val next=if(rootOk&&root.alive&&config.overlay&&Settings.canDrawOverlays(context)&&!updater.installing)station.phoneOverlay() else null
+        if(next!=lastOverlay){lastOverlay=next;overlayChanged(next)}
+    }
     private fun poll() {
         if(rootOk && !root.alive) { rootOk=false; rootStatus="Root session disconnected; check root to reconnect"; log(rootStatus); mrr.configure(config,false); updateOverlay() }
         repairPermissions()
@@ -245,8 +249,9 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
                 temp.takeUnless { it == Int.MIN_VALUE }?.div(10.0)
             )
             val changes = tracker.update(battery, config)
-            changes.forEach { log(it) }
-            if (config.alerts && changes.isNotEmpty() && mrr.ready) mrr.send(changes.joinToString(" "))
+            changes.forEach { log(it.message) }
+            val messages=changes.mapNotNull { it.chatMessage(config) }
+            if (messages.isNotEmpty() && mrr.ready) mrr.send(messages.joinToString(" "))
         }
         val manager = context.getSystemService(InputManager::class.java)
         devices = JSONArray().apply {
@@ -278,6 +283,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         while (events.size > 100) events.removeLast()
     }
     private fun publish() {
+        updateOverlay()
         snapshot = JSONObject().apply {
             put("build",JSONObject().put("versionName",BuildConfig.VERSION_NAME).put("versionCode",BuildConfig.VERSION_CODE).put("revision",BuildConfig.REVISION))
             put("config", config.json())

@@ -194,3 +194,7 @@ Wake, activity preparation, live input, display sleep and remote interaction sha
 ## Rooted BLE scan policy
 
 A dedicated rooted appliance requires low-latency reception independent of display state. Android can downgrade the requested scan mode and schedule a forced timeout when registering a scanner. Reuse the root provisioning worker and fixed broker operations to configure and read back AOSP scan parameters; do not alter firmware edge lifetimes or queue stale actions to compensate. Re-register only after successful initial policy setup or repaired settings. A settings readback is not proof of effective vendor radio behavior; measured advertisement delivery and device testing remain necessary. Legacy Android may not expose a configurable timeout.
+
+## Appliance presentation and power notifications
+
+Health transitions remain one detector and one log; filter public delivery according to the selected power announcement policy, keeping battery and thermal events separate. The phone presentation is a read-only projection of DisplayCycle and existing hold conditions, with no independent sleep/wake timers. The existing service owns both floating controls and the passive non-focusable, non-touchable status window. Maintenance and remote interaction take precedence; never delay an activity becoming ready for branding. The overlay does not keep the display awake and is removed when the physical screen sleeps. The updater is a Settings-only card; its underlying lifecycle remains unchanged.

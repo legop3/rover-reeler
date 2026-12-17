@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 test('bundled MRR interface loads, polls, edits and saves using the phone API', { timeout: 60000 }, async () => {
   const dir = resolve(process.env.REELER_WEB_OUT || '../app/build/generated/reelerWebAssets/web');
   const initial = { server: 'https://mrr.example', nickname: 'Reeler', command: 'reeler', alerts: true,
-    lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true, idleSeconds: 120, feedback: true };
+    lowBattery: 20, criticalBattery: 5, hotBattery: 45, overlay: true, idleSeconds: 120, feedback: true, powerAnnouncements:'ALL' };
   const state = { config: { ...initial }, root: true, rootStatus: 'Root granted', overlayAvailable: true,
     provisioning:{busy:false,ready:true,checks:[{label:'Accessibility',ready:true},{label:'Camera',ready:true},{label:'Bluetooth scanning',ready:true}]},
     mrr: 'Connected as spectator', mrrReady: true, serverMode: 'open', activity: 'Setup', battery: 78,
@@ -172,6 +172,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     assert.equal(await page.evaluate(() => !!window.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42C00A"')), true,
       'The integration browser must support the H.264 Constrained Baseline fixture');
     await page.getByText('78% · Charging', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Check for updates',exact:true}).count(),0);
+    await page.getByRole('button',{name:'Settings',exact:true}).click();
     await page.getByText('Version code 1031 · test-revision',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Check for updates',exact:true}).click();
     const autoUpdate=page.getByRole('checkbox',{name:'Install updates automatically while the phone is asleep'});
@@ -186,6 +188,8 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button',{name:'Cancel pending installation',exact:true}).click();
     await page.getByRole('button',{name:'Cancel pending installation',exact:true}).waitFor({state:'hidden'});
     assert.deepEqual(updateOperations,['check','auto:true','auto:false','install','cancel']);
+    await page.getByRole('button',{name:'Overview',exact:true}).click();
+    assert.equal(await page.getByRole('button',{name:'Check for updates',exact:true}).count(),0);
     assert.ok(await page.locator('section.panel-section').count() >= 3, 'Upstream CardFrame rendered');
     const background = await page.locator('section.panel-section').first().evaluate(node => getComputedStyle(node).backgroundColor);
     assert.notEqual(background, 'rgba(0, 0, 0, 0)', 'Upstream card style loaded');
@@ -291,14 +295,17 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const nickname = page.getByLabel('Bot nickname');
     await nickname.fill('New station');
+    await page.getByLabel('Power announcements',{exact:true}).selectOption('PLUGGED_IN');
     await page.waitForTimeout(3000);
     assert.equal(await nickname.inputValue(), 'New station', 'Polling must not erase edits');
     await page.getByRole('button', { name: 'Save configuration' }).click();
     await page.getByText('Configuration saved.', { exact: true }).waitFor();
     assert.equal(saves, 1);
-    assert.deepEqual(state.config, { ...initial, nickname: 'New station' });
+    assert.deepEqual(state.config, { ...initial, nickname: 'New station', powerAnnouncements:'PLUGGED_IN' });
+    assert.equal(await page.getByLabel('Power announcements',{exact:true}).inputValue(),'PLUGGED_IN');
     await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
     await page.getByText('Test keyboard', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Check for updates',exact:true}).count(),0);
     await page.getByText('Root access granted', { exact: true }).waitFor();
     await page.getByLabel('Page theme').selectOption('hazard-stripes');
     assert.ok(await page.locator('main.page-theme-hazard-stripes').count());
