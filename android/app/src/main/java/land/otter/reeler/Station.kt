@@ -61,11 +61,12 @@ internal class Station(
     var maintenance = true
         private set
     private var initialized = false
-    private var lastPhysical = 0L
+    private val cycle=DisplayCycle()
+    @Volatile private var displayIntent=0L
+    private val displayCommandLock=Any()
+    private var remoteUntil=0L
     private var nextProbe = 0L
-    private var lastLaunch = -10000L
     private var nextSleep = 0L
-    private var retries = 0
     private val presses = PressGate()
     private val pending get() = presses.pending
     private var wasEnabled = false
@@ -73,15 +74,15 @@ internal class Station(
     @Volatile private var epoch = 0L
     @Volatile private var closed = false
     @Volatile private var updateSuspended=false
-    private var ready = false
+    private val ready get()=cycle.ready
     private var accepted = 0L
     private var dispatched = 0L
     private val inputOverflow=AtomicLong()
     private var lastAction:JSONObject?=null
     private fun bleTargets()=(config().bindings.values.map { it.device }+listOfNotNull(learning?.device)).filter(BleProtocol::isNative).toSet()
     private val ble=NativeBleController(context,executor,::bleTargets,{ (if(power.isInteractive)BleProtocol.AWAKE else 0) or
-        (if(maintenance)BleProtocol.MAINTENANCE else 0) or (if(ready&&enabled())BleProtocol.READY else 0) },{epoch},::physical,changed)
-    private fun controlActive(id:String)=if(BleProtocol.isNative(id))ble.online(id)&&(enabled()||testUntil>now()||learning?.device==id) else captures[id]?.ready==true
+        (if(maintenance)BleProtocol.MAINTENANCE else 0) or (if(ready&&enabled())BleProtocol.READY else 0) },{epoch},::physical,changed,{observeDisplay(now())})
+    private fun controlActive(id:String)=if(BleProtocol.isNative(id))ble.online(id)&&(controllerEnabled()||testUntil>now()||learning?.device==id) else captures[id]?.ready==true
     private val missingSince = mutableMapOf<String, Long>()
     private val missingReported = mutableSetOf<String>()
     private var lastFailure: String? = null
@@ -92,7 +93,6 @@ internal class Station(
     private var applications = emptyList<AppChoice>()
     private var nextAppScan = 0L
     private var startupPending = true
-    private var wakeForPreparation = false
     private var chatRequested: String? = null
     private var setupStatus = ""
     private var setupProfile = ""
@@ -178,9 +178,12 @@ internal class Station(
             armed=old.armed && old.activity!=id))
         cancel(); setupStatus="Activity removed"; setupProfile=""; changed()
     }
-    private fun wakeForActivity(allowed:()->Boolean):RootAccess.Result {
+    private fun wakeForActivity(allowed:()->Boolean,force:Boolean=false):RootAccess.Result {
         if(!allowed())return RootAccess.Result(false,"Cancelled")
-        val result=if(power.isInteractive)RootAccess.Result(true,"Already awake") else root.screen(true)
+        val result=synchronized(displayCommandLock){
+            if(!allowed())RootAccess.Result(false,"Cancelled")
+            else if(power.isInteractive&&!force)RootAccess.Result(true,"Already awake") else root.screen(true)
+        }
         if(!result.ok)return result
         val deadline=now()+3000
         while(allowed()&&!power.isInteractive&&now()<deadline)Thread.sleep(100)
@@ -198,11 +201,11 @@ internal class Station(
         Thread.sleep(350)
         return RootAccess.Result(allowed(),if(allowed())"Awake" else "Cancelled")
     }
-    private fun prepare(profile:ActivityProfile,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation {
+    private fun prepare(profile:ActivityProfile,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean,forceWake:Boolean=false):Preparation {
         val runtime=runtime(profile)
-        return ActivityStartup({power.isInteractive&&!keyguard.isKeyguardLocked},{wakeForActivity(allowed)},
+        return ActivityStartup({power.isInteractive&&!keyguard.isKeyguardLocked},{wakeForActivity(allowed,forceWake)},
             { p->runtime.launch(p,explicitTest,allowed) },runtime::probe,runtime::navigate,::now,{Thread.sleep(it)})
-            .prepare(profile,needsStartup,explicitTest,allowed)
+            .prepare(profile,needsStartup,explicitTest,forceWake,allowed)
     }
     fun setup(id: String, operation: String) {
         check(maintenance && rootOk()) { "Enter maintenance and grant root first" }
@@ -256,6 +259,7 @@ internal class Station(
             }
             ScreenGesture.parse(j,stream.width,stream.height)
         } else null
+        if(direct)remoteInteraction(now(),operation=="wake")
         val token=epoch
         if(direct)desktopBusy=true else workerBusy=true
         (if(direct)desktopWorker else worker).execute {
@@ -272,7 +276,7 @@ internal class Station(
                 }
                 when(operation) {
                     "wake" -> {
-                        val r=root.screen(true); check(r.ok) { r.message }; JSONObject().put("message","Display wake requested")
+                        val awake=wakeForActivity(allowed,true);check(awake.ok){awake.message}; JSONObject().put("message","Display wake requested")
                     }
                     "openApp" -> {
                         val app=selected ?: error("Choose an installed app first")
@@ -373,7 +377,7 @@ internal class Station(
             }
             val returnError=if(localTeach && allowed()) root.returnToEditor().let { if(it.ok)null else it.message } else null
             enqueue {
-                if(direct)desktopBusy=false else workerBusy=false
+                if(direct){desktopBusy=false;remoteInteraction(now(),false)} else workerBusy=false
                 if(returnError!=null)event("Could not return to editor: "+returnError,false)
                 if(!direct&&epoch!=token) result.completeExceptionally(IllegalStateException("Maintenance ended"))
                 else response.onSuccess { value ->
@@ -383,14 +387,27 @@ internal class Station(
             }
         }
     }
-    private fun enabled() = initialized && !updateSuspended && config().armed && !maintenance && rootOk() &&
-        config().bindings.size == Control.entries.size && (mode().kind!=ActivityKind.EXTERNAL || MediaAccess.connected != null) && available(mode())
+    private fun controllerEnabled() = initialized && !updateSuspended && config().armed && !maintenance && rootOk() &&
+        config().bindings.size == Control.entries.size
+    private fun enabled() = controllerEnabled() && (mode().kind!=ActivityKind.EXTERNAL || MediaAccess.connected != null) && available(mode())
+    private fun remoteInteraction(t:Long,wake:Boolean){
+        cycle.touch(t);remoteUntil=t+2000;displayIntent++
+        if(wake&&!maintenance&&(!power.isInteractive||keyguard.isKeyguardLocked||cycle.phase==DisplayCycle.Phase.SLEEPING)){
+            cycle.wake(t);presses.reset();nextProbe=0;startupPending=true
+        }
+    }
+    private fun observeDisplay(t:Long){
+        if(cycle.observe(t,power.isInteractive)){
+            epoch++;presses.reset();runtime(mode()).deactivate();startupPending=true;nextProbe=0
+            status="Asleep"
+        }
+    }
     private fun cancel() {
-        epoch++; booth.deactivate(); presses.reset(); ready = false; nextProbe = 0L; retries = 0
-        lastLaunch = -10000L; startupPending = true; wakeForPreparation=false; chatRequested=null
+        epoch++; displayIntent++; booth.deactivate(); presses.reset(); nextProbe = 0L
+        cycle.reset(now(),maintenance,power.isInteractive); startupPending = true; chatRequested=null
     }
     fun initialize() {
-        initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; wakeForPreparation=!maintenance; lastPhysical = now(); refreshApps(); ble.start(); changed()
+        initialized = true; maintenance = !config().armed || !config().profiles.any { it.id==config().activity && it.enabled }; cycle.reset(now(),maintenance,power.isInteractive); refreshApps(); ble.start(); changed()
     }
     fun configurationChanged() { changed() }
     fun updateBlocker(automatic:Boolean):String?=when {
@@ -410,7 +427,7 @@ internal class Station(
         return true
     }
     fun resumeAfterUpdateFailure(){
-        updateSuspended=false;wakeForPreparation=!maintenance&&power.isInteractive
+        updateSuspended=false;cycle.reset(now(),maintenance,power.isInteractive)
         status=if(maintenance)"Paused for maintenance" else "Waiting for physical input"
         changed()
     }
@@ -429,7 +446,7 @@ internal class Station(
         check(available(mode())) { availabilityReason(mode()) ?: "Select an enabled activity first" }
         if (!config().armed) persist(config().copy(armed = true))
         learning = null; testUntil = 0; releaseCaptures(); cancel()
-        maintenance = false; wakeForPreparation=true; lastFailure = null; lastPhysical = now()
+        maintenance = false; cycle.reset(now(),false,power.isInteractive,wake=true); lastFailure = null
         status = "Preparing ${mode().title}"; event("Resumed ${mode().title}", false); changed()
     }
     fun select(id: String,publicRequest:Boolean=false): String {
@@ -440,7 +457,6 @@ internal class Station(
         val already=config().activity==id
         if(!already){
             persist(config().copy(activity=id));cancel();lastFailure=null
-            wakeForPreparation=!maintenance&&power.isInteractive
             status=if(maintenance)"Paused for maintenance" else "Preparing ${next.title}"
         }
         val blocked=if(maintenance)null else blocker()
@@ -491,7 +507,7 @@ internal class Station(
         val desired = when {
             !rootOk() -> emptySet()
             learning != null -> setOf(learning!!.device)
-            testUntil > t || enabled() -> config().bindings.values.map { it.device }.toSet()
+            testUntil > t || controllerEnabled() -> config().bindings.values.map { it.device }.toSet()
             else -> emptySet()
         }
         val devices = hidInventory.associateBy { it.id }
@@ -531,7 +547,7 @@ internal class Station(
             }
         }
         retryAfter.keys.retainAll(desired)
-        val keepAwake = enabled() || learning != null || testUntil > t
+        val keepAwake = controllerEnabled() || learning != null || testUntil > t || desktopBusy || video?.active==true
         if (keepAwake && !lock.isHeld) lock.acquire()
         if (!keepAwake && lock.isHeld) lock.release()
     }
@@ -552,12 +568,18 @@ internal class Station(
         }
         val control = config().bindings.entries.firstOrNull { (_, b) -> b.device == id && b.input == code }?.key ?: return
         if (testUntil > t) { lastTest = "${control.label} pressed"; changed(); return }
-        if (!enabled()) return
-        lastPhysical = t
-        val preparing=!ready||!power.isInteractive||keyguard.isKeyguardLocked
-        val lifetime=if(preparing)PressGate.PREPARE_TTL else PressGate.LIVE_TTL
-        if(t-received>=lifetime){inputOverflow.incrementAndGet();return}
-        if (!presses.offer(control, received, preparing=preparing)) return
+        if (!controllerEnabled()) return
+        observeDisplay(t)
+        if(t-received>=PressGate.LIVE_TTL){inputOverflow.incrementAndGet();return}
+        when(cycle.input(t,received,power.isInteractive,keyguard.isKeyguardLocked)){
+            DisplayCycle.Input.WAKE -> {
+                displayIntent++;presses.reset();nextProbe=0;startupPending=true
+                lastAction=JSONObject().put("control",control.label).put("state","Wake only").put("message","Waking phone; press again when ready").put("time",System.currentTimeMillis())
+                status="Waking and preparing activity";advanceActivity();changed();return
+            }
+            DisplayCycle.Input.WAIT -> { changed();return }
+            DisplayCycle.Input.ACTION -> if(!enabled()||!presses.offer(control,received))return
+        }
         accepted++
         lastAction=JSONObject().put("control",control.label).put("state","Waiting").put("message","Preparing or executing activity").put("time",System.currentTimeMillis())
         // Dispatch immediately from the physical event, not the periodic
@@ -602,7 +624,7 @@ internal class Station(
             enqueue {
                 workerBusy=false
                 if(token==epoch)complete(result)
-                if(pending!=null&&enabled())advanceActivity()
+                if((pending!=null||cycle.wantsWake)&&controllerEnabled())advanceActivity()
                 changed()
             }
         }
@@ -611,7 +633,7 @@ internal class Station(
         workerJob(work,{ MediaResult(Surface.UNKNOWN,it.message ?: "Activity operation failed") },complete)
     fun tick() {
         if (closed || !initialized || updateSuspended) return
-        val t = now(); ble.tick(t); scan(t)
+        val t = now(); observeDisplay(t); ble.tick(t); scan(t)
         video?.takeIf { it.active }?.let { stream ->
             val size=screenSize()
             if(!rootOk() || !power.isInteractive || size.x!=stream.width || size.y!=stream.height) stream.close()
@@ -621,7 +643,10 @@ internal class Station(
         if (testUntil != 0L && t >= testUntil) { testUntil = 0; releaseCaptures(); learnStatus = "Test ended"; changed() }
         reconcile(t); health(t)
         val active = enabled()
-        if (!active && wasEnabled) cancel()
+        if (!active && wasEnabled) {
+            epoch++;presses.reset();runtime(mode()).deactivate();startupPending=true
+            if(power.isInteractive&&!cycle.wantsWake)cycle.failed(t,true)
+        }
         wasEnabled = active
         if (!active) {
             if (!maintenance && config().armed) {
@@ -631,9 +656,10 @@ internal class Station(
                     !available(mode()) -> availabilityReason(mode()) ?: "Select an enabled activity"
                     else -> "Controller mapping incomplete"
                 }
-                if (status != reason) { status = reason; ready = false; changed() }
-                if (pending != null) cancel()
+                if (status != reason) { status = reason; changed() }
+                if (pending != null) presses.reset()
             }
+            if(controllerEnabled())advanceActivity()
             return
         }
         advanceActivity()
@@ -641,84 +667,88 @@ internal class Station(
     /** Only the core executor calls this. Health ticks handle idle/recovery;
      * input edges and worker completion drive the latency-critical path. */
     private fun advanceActivity() {
-        if(closed||!enabled()||workerBusy)return
+        if(closed||!controllerEnabled()||workerBusy||desktopBusy)return
         val t=now()
+        observeDisplay(t)
         if(presses.expire(t)){
             lastAction=JSONObject().put("state","Expired").put("control","Queued input")
                 .put("message","A queued press became too old to execute").put("time",System.currentTimeMillis())
             changed()
         }
-        if(!power.isInteractive || keyguard.isKeyguardLocked){
-            ready=false
-            if(pending==null&&!wakeForPreparation){
-                if(status!="Asleep"){status="Asleep";changed()}
-                return
-            }
-        }
-        if (!wakeForPreparation && pending == null && t - lastPhysical >= config().idleSeconds * 1000L) {
-            if (t < nextSleep) return
-            nextSleep = t + 5000; ready = false
-            runtime(mode()).deactivate()
-            job({ allowed ->
-                val result = if (allowed()) root.screen(false) else RootAccess.Result(false, "Cancelled")
-                MediaResult(Surface.UNKNOWN, if (result.ok) "Turning display off" else "Sleep failed: ${result.message}")
-            }, { if (it.message.startsWith("Sleep failed")) failure(it.message) else status = it.message })
+        val awake=power.isInteractive
+        val held=video?.active==true||t<remoteUntil||!booth.canCapture()||booth.countdownActive
+        if(held)cycle.touch(t)
+        if(!awake&&!cycle.wantsWake){
+            if(status!="Asleep"){status="Asleep";changed()}
             return
         }
-        if (t < nextProbe && !(ready&&pending!=null)) return
-        nextProbe = t + if (pending == null) 2000 else 500
-        val m = mode(); val activityRuntime=runtime(m)
-        val request = if (ready) presses.take(t) else null
-        if (request != null) {
-            // Consume before dispatch. Never replay an uncertain result.
-            val started=now()
-            job({ allowed -> activityRuntime.perform(m, request.control, allowed) }, { result ->
-                ready = result.surface == Surface.READY; status = result.message
-                if(result.notStarted && result.surface!=Surface.BLOCKED && presses.restore(request,now())){
-                    ready=false;nextProbe=now()+150
-                    lastAction=JSONObject().put("control",request.control.label).put("state","Waiting").put("message","Restoring the activity before executing the original press").put("time",System.currentTimeMillis())
-                    return@job
+        if(cycle.shouldSleep(t,config().idleSeconds*1000L,awake,held)&&pending==null){
+            if(t<nextSleep)return
+            nextSleep=t+5000;cycle.sleeping();presses.reset();runtime(mode()).deactivate();startupPending=true
+            val intent=displayIntent
+            job({ allowed ->
+                val result=synchronized(displayCommandLock){if(allowed()&&intent==displayIntent)root.screen(false) else RootAccess.Result(false,"Cancelled")}
+                MediaResult(Surface.UNKNOWN,if(result.ok)"Turning display off" else "Sleep failed: ${result.message}")
+            },{ result->
+                if(intent==displayIntent){
+                    if(!power.isInteractive){cycle.asleep();status="Asleep"}
+                    else if(result.message.startsWith("Sleep failed")){cycle.preparing();failure(result.message)}
+                    else {cycle.preparing();status=result.message}
                 }
-                if (result.dispatched) dispatched++
-                lastAction=JSONObject().put("control",request.control.label).put("state",if(result.completed)"Completed" else "Failed").put("message",result.message).put("time",System.currentTimeMillis())
-                    .put("queueMs",started-request.accepted).put("executionMs",now()-started)
-                // Do not insert a settling delay between distinct presses.
-                // The next action checks its own current foreground surface.
-                nextProbe=if(pending!=null)0 else now()+350
-                if (!result.completed) failure(result.message)
-                if (result.surface == Surface.BLOCKED) { pause("Media app needs human attention"); failure("Media app needs human attention") }
             })
             return
         }
-        val canPrepare=retries<3 && t-lastLaunch>=1500
-        val needsStartup=startupPending
+        if(!enabled()){
+            if(cycle.wantsWake&&t>=cycle.retryAt){
+                job({allowed->val r=wakeForActivity(allowed,true);MediaResult(Surface.UNKNOWN,r.message,completed=r.ok)},
+                    {result->if(result.completed)cycle.preparing() else cycle.failed(now(),true);status=result.message})
+            }
+            return
+        }
+        // Remote input gets a short exclusive window. Viewing alone holds
+        // the display but does not disable the physical controller.
+        if(t<remoteUntil&&pending==null)return
+        if(t<nextProbe&&!(ready&&pending!=null))return
+        if(t<cycle.retryAt)return
+        nextProbe=t+if(pending==null)2000 else 0
+        val m=mode();val activityRuntime=runtime(m)
+        val request=if(ready&&awake&&!keyguard.isKeyguardLocked)presses.take(t) else null
+        if(request!=null){
+            val started=now()
+            job({allowed->activityRuntime.perform(m,request.control,allowed)},{result->
+                if(result.surface==Surface.READY)cycle.prepared(now())
+                else {presses.reset();startupPending=true;cycle.failed(now(),result.surface!=Surface.BLOCKED)}
+                status=result.message
+                if(result.dispatched)dispatched++
+                lastAction=JSONObject().put("control",request.control.label).put("state",if(result.completed)"Completed" else "Failed")
+                    .put("message",result.message).put("time",System.currentTimeMillis())
+                    .put("queueMs",started-request.accepted).put("executionMs",now()-started)
+                nextProbe=if(pending!=null)0 else now()+350
+                if(!result.completed)failure(result.message) else if(ready)lastFailure=null
+            })
+            return
+        }
         val wasReady=ready
-        if(!canPrepare && !wasReady)return
-        workerJob({ allowed ->
-            // A ready activity is only probed. Recovery or initial startup
-            // shares the same wake, launch, navigation and readiness workflow
-            // used by both saved and draft startup tests.
-            val probe=if(power.isInteractive&&!keyguard.isKeyguardLocked)activityRuntime.probe(m) else MediaResult(Surface.UNKNOWN,"Display asleep or locked")
-            if(wasReady && probe.surface==Surface.READY)Preparation(probe.copy(completed=true))
-            else if(!canPrepare)Preparation(probe,retryable=true)
-            else prepare(m,needsStartup||wasReady,false,allowed)
-        },{ Preparation(MediaResult(Surface.UNKNOWN,it.message ?: "Activity preparation failed")) }) { result ->
-            ready=result.ready;status=result.result.message
-            if(ready&&pending!=null)nextProbe=0
-            if(ready){
-                startupPending=false;wakeForPreparation=false;lastFailure=null;retries=0
+        val mustWake=cycle.wantsWake
+        val probeOnly=cycle.blocked
+        val needsStartup=startupPending
+        workerJob({allowed->
+            val probe=if(!mustWake&&power.isInteractive&&!keyguard.isKeyguardLocked)activityRuntime.probe(m) else MediaResult(Surface.UNKNOWN,"Display asleep or locked")
+            if((wasReady||probeOnly)&&probe.surface==Surface.READY)Preparation(probe.copy(completed=true))
+            else if(probeOnly)Preparation(probe)
+            else prepare(m,needsStartup||wasReady,false,allowed,mustWake)
+        },{Preparation(MediaResult(Surface.UNKNOWN,it.message ?: "Activity preparation failed"),retryable=true)}) { result->
+            status=result.result.message
+            if(result.ready){
+                val newlyReady=!ready;cycle.prepared(now());startupPending=false;lastFailure=null
+                if(newlyReady)cycle.touch(now())
+                if(pending!=null)nextProbe=0
                 finishChatRequest(ChatPresentation.readyMessage(m.title,activeControls()))
-            }else if(result.retryable){
-                startupPending=true;lastLaunch=now();retries++
-                if(retries>=3){
-                    val reason=result.result.message
-                    val announced=finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
-                    pause("Activity startup failed");failure(reason,alert=!announced)
-                }
             }else{
+                presses.reset();startupPending=true;cycle.failed(now(),result.retryable&&!probeOnly)
                 val reason=result.result.message
-                val announced=finishChatRequest("Could not start ${m.title}: $reason. Operator assistance is needed.")
-                pause("Activity startup failed");failure(reason,alert=!announced)
+                val announced=if(!result.retryable&&!probeOnly)finishChatRequest("Could not start ${m.title}: $reason. Operator assistance may be needed.") else false
+                failure(reason,alert=!announced)
             }
         }
     }
@@ -727,6 +757,7 @@ internal class Station(
         val m = mode(); val online = inventory.map { it.id }.toSet()
         return JSONObject().put("maintenance", maintenance).put("armed", config().armed)
             .put("activity", m.id).put("title", m.title).put("status", status).put("ready", ready)
+            .put("lifecycle",cycle.phase.name)
             .put("accessibility", MediaAccess.connected != null)
             .put("pendingControl",pending?.control?.label ?: JSONObject.NULL).put("pendingCount",presses.size).put("lastAction",lastAction ?: JSONObject.NULL)
             .put("inputRejected",presses.rejected).put("inputExpired",presses.expired).put("inputOverflow",inputOverflow.get())

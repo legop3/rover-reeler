@@ -82,7 +82,7 @@ class PhotoBoothTest {
         val saved=library.capture(p,config.server){it.write(byteArrayOf(1,2,3));true}
         assertEquals(PhotoStorage.MEMORY,saved.storage)
         assertArrayEquals(byteArrayOf(1,2,3),library.source(saved.id)!!.open().use{it.readBytes()})
-        var online=false;var posts=0
+        var online=false;var posts=0;var time=1000L;var accessible=false;var probes=0
         val sharing=PhotoSharing(library,{config},{online},{text,done->
             assertTrue(text.contains("https://files.catbox.moe/a.jpg"));posts++;done(null);true
         },{queue.add(it)},{},{},object:PhotoHost{
@@ -90,13 +90,19 @@ class PhotoBoothTest {
                 assertArrayEquals(byteArrayOf(1,2,3),source.open().use{it.readBytes()})
                 return "https://files.catbox.moe/a.jpg"
             }
-        })
+        },{time},{probes++;accessible})
         try{
             sharing.tick();(queue.poll(5,TimeUnit.SECONDS)?:error("Memory upload not attempted"))()
             assertEquals(PhotoStorage.HOSTED,library.get(saved.id)?.storage)
             assertEquals(PhotoState.UPLOADED,library.get(saved.id)?.state)
             assertNull(library.source(saved.id));assertEquals(0,posts)
             online=true;sharing.tick()
+            assertEquals(0,posts);assertEquals(0,probes)
+            time+=4999;sharing.tick();assertEquals(0,probes)
+            time++;sharing.tick();(queue.poll(5,TimeUnit.SECONDS)?:error("Readiness probe not attempted"))()
+            assertEquals(1,probes);assertEquals(0,posts)
+            assertEquals(PhotoState.UPLOADED,library.get(saved.id)?.state)
+            accessible=true;time+=15000;sharing.tick();(queue.poll(5,TimeUnit.SECONDS)?:error("Readiness retry not attempted"))()
             assertEquals(PhotoState.SHARED,library.get(saved.id)?.state);assertEquals(1,posts)
             sharing.tick();assertEquals(1,posts)
             try{library.capture(profile(),config.server){it.write(1);true};fail("Private photo should not be uploaded")}catch(_:java.io.IOException){}
@@ -144,7 +150,7 @@ class PhotoBoothTest {
     @Test fun sharingWaitsForConnectionAndNeverAutomaticallyRepeatsUnconfirmedPost(){
         val dir=Files.createTempDirectory("reeler-share").toFile()
         val queued=LinkedBlockingQueue<()->Unit>()
-        var online=false;var uploads=0;var posts=0
+        var online=false;var uploads=0;var posts=0;var time=1000L
         val p=profile(true);var config=Config(server="https://mrr.example",profiles=listOf(p))
         val library=PhotoLibrary(dir)
         val saved=library.capture(p,config.server){it.write(1);true}
@@ -152,7 +158,7 @@ class PhotoBoothTest {
             assertTrue(text.contains("https://i.ibb.co/a/photo.jpg"));posts++;done("timeout");true
         },{queued.add(it)},{},{},object:PhotoHost{
             override fun upload(source:PhotoSource,settings:PhotoSettings):String {uploads++;return "https://i.ibb.co/a/photo.jpg"}
-        })
+        },{time},{true})
         try{
             sharing.tick();assertEquals(PhotoState.QUEUED,library.get(saved.id)?.state)
             online=true;config=config.copy(server="https://other.example");sharing.tick()
@@ -161,7 +167,9 @@ class PhotoBoothTest {
             val complete=queued.poll(5,TimeUnit.SECONDS) ?: error("Upload did not complete")
             complete();assertEquals(1,uploads)
             assertEquals(PhotoState.UPLOADED,library.get(saved.id)?.state)
-            sharing.tick();assertEquals(1,posts);assertEquals(PhotoState.UNCERTAIN,library.get(saved.id)?.state)
+            sharing.tick();assertEquals(0,posts)
+            time+=5000;sharing.tick();(queued.poll(5,TimeUnit.SECONDS)?:error("Readiness probe did not complete"))()
+            assertEquals(1,posts);assertEquals(PhotoState.UNCERTAIN,library.get(saved.id)?.state)
             repeat(5){sharing.tick()};assertEquals(1,posts);assertEquals(1,uploads)
         }finally{sharing.close();dir.deleteRecursively()}
     }

@@ -105,6 +105,7 @@ internal class PhotoBoothRuntime(
         return try { task.get(3,TimeUnit.SECONDS) } finally { task.cancel(false) }
     }
     fun canCapture()=!saving.get()
+    val countdownActive get()=view?.captureInProgress==true
     /** Capture is a deliberate physical-button operation. Once the shutter
      * fires the photo is preserved even if the activity subsequently exits. */
     @Synchronized fun save(s:Session,bitmap:Bitmap,callback:(String)->Unit) {

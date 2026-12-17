@@ -27,17 +27,6 @@ class PressGateTest {
         assertTrue(gate.offer(Control.NEXT,1160))
         assertNotNull(gate.take(1160))
     }
-    @Test fun wakeRequestSurvivesAndExtraPressesDoNotReplay(){
-        val gate=PressGate()
-        assertTrue(gate.offer(Control.NEXT,1000,preparing=true))
-        assertFalse(gate.offer(Control.LIKE,1200,preparing=true))
-        assertFalse(gate.expire(25000))
-        assertEquals(Control.NEXT,gate.take(60000)?.control)
-        assertNull(gate.take(60001))
-        assertTrue(gate.offer(Control.LIKE,61000,preparing=true))
-        assertTrue(gate.expire(121000))
-        assertNull(gate.take(121001))
-    }
     @Test fun preflightRestoresOnlyOriginalUnexpiredUnstartedEdge(){
         val gate=PressGate()
         assertTrue(gate.offer(Control.NEXT,1000))

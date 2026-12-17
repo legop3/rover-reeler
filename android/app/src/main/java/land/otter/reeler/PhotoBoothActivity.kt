@@ -40,7 +40,8 @@ class PhotoBoothActivity:Activity() {
     @Volatile private var effect=PhotoEffect.NORMAL
     @Volatile private var latest:Bitmap?=null
     private var effectIndex=0
-    private var busy=false
+    @Volatile private var busy=false
+    internal val captureInProgress get()=busy
     private var frozen=false
     private var cameraThread:HandlerThread?=null
     private var reader:ImageReader?=null

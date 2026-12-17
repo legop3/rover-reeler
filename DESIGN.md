@@ -186,3 +186,7 @@ Record what has been unit-tested, integration-tested and actually verified on ha
 ## Android update lifecycle
 
 Check only official versioned Android releases. Validate HTTPS origin/redirects, size, checksum, package, strictly increasing version code and installed signing identity before an in-place root-broker upgrade. The public development signer is not publisher authentication. Manual install and optional unattended idle/sleep install share one updater, with bounded downloads, visible progress, quiescent activity/desktop/photo handling, durable attempt tracking, and package-replaced restart. Preserve configuration and photos, never uninstall or downgrade, and block repeated automatic attempts for a failed release. Verify the new running build rather than claiming success from a pre-restart shell response.
+
+## Unified display lifecycle
+
+Wake, activity preparation, live input, display sleep and remote interaction share one monotonic lifecycle. A wake press is never an action; activity recovery never persists a maintenance state. Keep the controller transport alive while armed, independently of activity readiness. Remote operations and camera capture renew or hold the idle deadline. Retry transient readiness failures with backoff, but never replay an uncertain action. Photo URL publication waits for a durable settling deadline and a successful read-only public-image check before committing the existing chat delivery transition.

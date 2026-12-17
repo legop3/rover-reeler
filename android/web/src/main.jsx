@@ -200,7 +200,7 @@ function Controller({ s, operate, busy, online }) {
       <Muted>Learn the three physical buttons to register this controller. No Bluetooth connection is required. The phone LED follows appliance state once registered.</Muted>
       <a className="text-sm underline" href="https://github.com/legop3/rover-reeler/releases" target="_blank" rel="noreferrer">Controller firmware releases</a>
     </Card>}
-    {native&&<Card title="BLE diagnostics"><Muted>Unique events received: {native.received} · Repeated advertisements: {native.duplicates} · Stale events: {native.stale} · Receipt broadcasts: {native.acknowledged}</Muted></Card>}
+    {native&&<Card title="BLE diagnostics"><Muted>Unique events received: {native.received} · Repeated advertisements: {native.duplicates} · Stale events: {native.stale} · Receipt broadcasts: {native.acknowledged} · Scanner recoveries: {native.scanRestarts??0}</Muted></Card>}
     {station.bindings.map(b => <Card key={b.control} title={b.label} meta={b.binding ? b.captured ? (b.binding.type===4?'Listening':'Intercepted') : b.connected ? 'Connected' : 'Disconnected' : 'Not learned'}>
       <Muted>{({NEXT:'Front left',LIKE:'Front right',PREVIOUS:'Side'})[b.control]}</Muted>
       {b.binding && <p className="text-sm">{b.binding.name} · {(b.binding.type === 1 || b.binding.type === 4) ? 'Button ' + b.binding.code : 'Direction ' + b.binding.code + ' / ' + b.binding.direction}</p>}

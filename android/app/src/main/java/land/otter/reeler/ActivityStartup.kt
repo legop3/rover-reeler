@@ -15,7 +15,9 @@ internal class ActivityStartup(
     private val now:()->Long,
     private val wait:(Long)->Unit
 ) {
-    fun prepare(profile:ActivityProfile,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation {
+    fun prepare(profile:ActivityProfile,needsStartup:Boolean,explicitTest:Boolean,allowed:()->Boolean):Preparation =
+        prepare(profile,needsStartup,explicitTest,false,allowed)
+    fun prepare(profile:ActivityProfile,needsStartup:Boolean,explicitTest:Boolean,forceWake:Boolean,allowed:()->Boolean):Preparation {
         fun cancelled()=Preparation(MediaResult(Surface.UNKNOWN,"Startup cancelled"))
         fun problem(surface:Surface,message:String,retryable:Boolean=false)=Preparation(MediaResult(surface,message),retryable)
         fun awaitState(timeout:Long,stopOnBlocked:Boolean=true,predicate:(Surface)->Boolean):MediaResult {
@@ -29,7 +31,7 @@ internal class ActivityStartup(
             return state
         }
         if(!allowed())return cancelled()
-        val waking=!interactive()
+        val waking=forceWake||!interactive()
         if(waking){
             val result=wake()
             if(!result.ok)return problem(Surface.UNKNOWN,"Could not wake display: ${result.message}",true)
@@ -67,7 +69,7 @@ internal class ActivityStartup(
         state=awaitState(if(profile.kind==ActivityKind.PHOTO_BOOTH)8000 else 4000){it==Surface.READY}
         if(!allowed())return cancelled()
         if(state.surface!=Surface.READY)return problem(state.surface,
-            if(state.surface==Surface.BLOCKED)"App needs human attention" else "${profile.title} opened, but the configured ready screen was not found. Check startup navigation and readiness.")
+            if(state.surface==Surface.BLOCKED)"App needs human attention" else "${profile.title} opened, but the configured ready screen was not found. Check startup navigation and readiness.",retryable=!shouldNavigate&&state.surface!=Surface.BLOCKED)
         return Preparation(MediaResult(Surface.READY,"${profile.title} ready",completed=true))
     }
 }

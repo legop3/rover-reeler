@@ -70,6 +70,16 @@ class ActivityStartupTest {
         assertTrue(clock>=600)
         assertTrue(calls.isEmpty())
     }
+    @Test fun forcedWakeWaitsForWindowEvenIfDisplayAlreadyReportsAwake(){
+        val calls=mutableListOf<String>();var clock=0L
+        val startup=ActivityStartup({true},{calls+="wake";RootAccess.Result(true,"OK")},
+            {calls+="launch";RootAccess.Result(true,"OK")},
+            {MediaResult(if(clock<600)Surface.BLOCKED else Surface.READY,"Window")},
+            {_,_,_->calls+="navigate";MediaResult(Surface.READY,"OK",completed=true)},
+            {clock},{clock+=it})
+        assertTrue(startup.prepare(profile,true,false,true){true}.ready)
+        assertEquals(listOf("wake"),calls)
+    }
     @Test fun persistentSecurityWindowAfterWakeStillStopsWithoutAnyAction(){
         var awake=false;var clock=0L;var attempted=false
         val startup=ActivityStartup({awake},{awake=true;RootAccess.Result(true,"OK")},

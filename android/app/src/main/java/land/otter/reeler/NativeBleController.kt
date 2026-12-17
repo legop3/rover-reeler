@@ -42,7 +42,8 @@ internal class NativeBleController(
     private val phoneFlags:()->Int,
     private val generation:()->Long,
     private val physical:(String,InputCode,Long)->Unit,
-    private val changed:()->Unit
+    private val changed:()->Unit,
+    private val displayChanged:()->Unit={}
 ):AutoCloseable {
     private data class Seen(val sequence:BleSequence=BleSequence(),var last:Long=0,var rssi:Int=0,
         var build:Int?=null,var uptime:Int?=null,var presses:Long=0,var lastSeq:Int?=null)
@@ -51,7 +52,11 @@ internal class NativeBleController(
     private val pendingCallbacks=AtomicInteger()
     @Volatile private var closed=false
     private var scanner:BluetoothLeScanner?=null
-    private var scanCallback:ScanCallback?=null
+    @Volatile private var scanCallback:ScanCallback?=null
+    private var scanStartedAt=0L
+    private var lastTargetReport=0L
+    private var nextScanRecovery=0L
+    private var scanRestarts=0L
     private var advertiser:BluetoothLeAdvertiser?=null
     private var advCallback:AdvertisingSetCallback?=null
     private var advertising:AdvertisingSet?=null
@@ -74,7 +79,7 @@ internal class NativeBleController(
     private var receiptSent:Receipt?=null
     private var receiverRegistered=false
     private val stateReceiver=object:BroadcastReceiver(){
-        override fun onReceive(context:Context?,intent:Intent?) { enqueue { tick() } }
+        override fun onReceive(context:Context?,intent:Intent?) { enqueue { displayChanged();tick() } }
     }
     fun start(){
         if(receiverRegistered||closed)return
@@ -111,6 +116,7 @@ internal class NativeBleController(
     fun json()=JSONObject().put("scan",scanStatus).put("advertising",txStatus)
         .put("error",lastError ?: JSONObject.NULL).put("permissions",NativeBlePermissions.missing(context).isEmpty())
         .put("received",received).put("duplicates",repeats).put("stale",stale).put("acknowledged",ackCount)
+        .put("scanRestarts",scanRestarts).put("lastTargetReportMs",if(lastTargetReport==0L)JSONObject.NULL else (now()-lastTargetReport).coerceAtLeast(0))
     private fun stopScan(){
         val callback=scanCallback;scanCallback=null
         if(callback!=null)runCatching { scanner?.stopScan(callback) }
@@ -142,8 +148,14 @@ internal class NativeBleController(
         val a=runCatching { adapter() }.getOrNull()
         if(a==null){resetRadio("Bluetooth unavailable",t);return}
         if(!runCatching { a.isEnabled }.getOrDefault(false)){resetRadio("Waiting for automatic Bluetooth activation",t);return}
-        if(scanCallback==null&&t>=nextScan)startScan(a,t)
         val known=targets()
+        // Recover a silently stalled filtered scanner at bounded intervals.
+        // Do not restart the radio on every screen transition or button.
+        if(scanCallback!=null&&known.isNotEmpty()&&t>=nextScanRecovery&&t-maxOf(scanStartedAt,lastTargetReport)>=12000){
+            stopScan();scanRestarts++;nextScanRecovery=t+30000;nextScan=t
+            scanStatus="Recovering BLE scan";changed()
+        }
+        if(scanCallback==null&&t>=nextScan)startScan(a,t)
         // Retain receive history for mapped controllers even when offline.
         // Unknown devices age out; bound the discovery table.
         seen.entries.removeAll { (id,s)->id !in known&&t-s.last>30000 }
@@ -174,16 +186,18 @@ internal class NativeBleController(
             sc.startScan(listOf(filter),settings,callback)
         }
         if(started.isFailure){stopScan();scanStatus="BLE scan could not start: "+started.exceptionOrNull()?.message}
-        else {scanStatus="Listening";eventsAllowedAt=t+300;lastError=null}
+        else {scanStatus="Listening";scanStartedAt=t;eventsAllowedAt=t;lastError=null}
         changed()
     }
     private fun accept(callback:ScanCallback,result:ScanResult){
+        if(scanCallback!==callback||closed)return
         val packet=result.scanRecord?.getServiceData(uuid)?.let(BleProtocol::decode) ?: return
         if(packet.kind !in BleProtocol.HEARTBEAT..BleProtocol.UPTIME)return
         val timestamp=result.timestampNanos/1000000L
         val arrival=now()
         // Drop stale/batched reports before even entering the core executor.
-        if(timestamp>arrival+50||arrival-timestamp>BleProtocol.EVENT_MS)return
+        if(timestamp>arrival+50||arrival-timestamp>BleProtocol.ONLINE_MS)return
+        if(packet.button!=null&&arrival-timestamp>BleProtocol.EVENT_MS)return
         val epoch=generation()
         if(pendingCallbacks.incrementAndGet()>32){pendingCallbacks.decrementAndGet();return}
         try{
@@ -197,6 +211,7 @@ internal class NativeBleController(
     private fun receive(p:BleProtocol.Packet,rssi:Int,t:Long,epoch:Long){
         val current=now()
         val registered=p.id in targets()
+        if(registered)lastTargetReport=maxOf(lastTargetReport,t)
         var s=seen[p.id]
         val discovered=s==null
         if(s==null){

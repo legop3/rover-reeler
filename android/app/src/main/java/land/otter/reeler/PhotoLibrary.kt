@@ -17,14 +17,15 @@ internal enum class PhotoState { LOCAL, QUEUED, UPLOADING, UPLOADED, POSTING, SH
 internal enum class PhotoStorage { LOCAL, MEMORY, HOSTED }
 internal data class PhotoRecord(
     val id:String,val created:Long,val profile:String,val title:String,val server:String,
-    val state:PhotoState,val url:String="",val detail:String="",val storage:PhotoStorage=PhotoStorage.LOCAL
+    val state:PhotoState,val url:String="",val detail:String="",val storage:PhotoStorage=PhotoStorage.LOCAL,
+    val publishAfter:Long=0L
 ) {
     fun json()=JSONObject().put("id",id).put("created",created).put("profile",profile)
-        .put("title",title).put("server",server).put("state",state.name).put("url",url).put("detail",detail).put("storage",storage.name)
+        .put("title",title).put("server",server).put("state",state.name).put("url",url).put("detail",detail).put("storage",storage.name).put("publishAfter",publishAfter)
     companion object {
         fun parse(j:JSONObject)=PhotoRecord(j.getString("id"),j.getLong("created"),j.optString("profile"),
             j.optString("title","Photo Booth"),j.optString("server"),PhotoState.valueOf(j.getString("state")),
-            j.optString("url"),j.optString("detail"),PhotoStorage.valueOf(j.optString("storage","LOCAL")))
+            j.optString("url"),j.optString("detail"),PhotoStorage.valueOf(j.optString("storage","LOCAL")),j.optLong("publishAfter",0L))
     }
 }
 
@@ -188,7 +189,7 @@ internal class PhotoLibrary(private val dir:File) {
         update(id){old->
             check(old.state in setOf(PhotoState.FAILED,PhotoState.UNCERTAIN,PhotoState.LOCAL,PhotoState.QUEUED,PhotoState.UPLOADED)){"Photo is already shared or busy"}
             check(old.url.isNotEmpty()||source(id)!=null){"No retained image to retry"}
-            old.copy(server=server,state=if(old.url.isEmpty())PhotoState.QUEUED else PhotoState.UPLOADED,detail="")
+            old.copy(server=server,state=if(old.url.isEmpty())PhotoState.QUEUED else PhotoState.UPLOADED,detail="",publishAfter=0L)
         }
     }
     @Synchronized fun delete(id:String) {

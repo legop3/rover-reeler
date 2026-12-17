@@ -174,8 +174,11 @@ test('bundled MRR interface loads, polls, edits and saves using the phone API', 
     await page.getByText('78% · Charging', { exact: true }).waitFor();
     await page.getByText('Version code 1031 · test-revision',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Check for updates',exact:true}).click();
-    await page.getByRole('checkbox',{name:'Install updates automatically while the phone is asleep'}).check();
-    await page.getByRole('checkbox',{name:'Install updates automatically while the phone is asleep'}).uncheck();
+    const autoUpdate=page.getByRole('checkbox',{name:'Install updates automatically while the phone is asleep'});
+    await autoUpdate.click();
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll('input[type=checkbox]')).some(e=>e.checked&&e.parentElement.textContent.includes('Install updates automatically')));
+    await autoUpdate.click();
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll('input[type=checkbox]')).some(e=>!e.checked&&e.parentElement.textContent.includes('Install updates automatically')));
     await page.getByRole('button',{name:'Install update',exact:true}).click();
     await page.getByRole('button',{name:'Confirm update',exact:true}).click();
     await page.getByText('Verified APK ready',{exact:true}).waitFor();

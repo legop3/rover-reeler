@@ -1,16 +1,14 @@
 package land.otter.reeler
 
-/** A real-time physical input latch, not an action backlog. The first wake
- * request is retained for preparation. At most one normal edge can wait
+/** A real-time physical input latch, not an action backlog. Wake intents are owned by DisplayCycle. At most one normal edge can wait
  * briefly for the current gesture to finish; it must not execute late. */
 class PressGate {
     companion object {
         const val MAX_PENDING=1
         const val LIVE_TTL=180L
-        const val PREPARE_TTL=60000L
         const val DEBOUNCE=60L
     }
-    data class Request(val control:Control,val expires:Long,val accepted:Long,val preparing:Boolean)
+    data class Request(val control:Control,val expires:Long,val accepted:Long)
     private val edges=mutableMapOf<Control,Long>()
     var pending:Request?=null
         private set
@@ -19,12 +17,12 @@ class PressGate {
         private set
     var expired=0L
         private set
-    fun offer(control:Control,now:Long,preparing:Boolean=false):Boolean {
+    fun offer(control:Control,now:Long):Boolean {
         expire(now)
         if(now-(edges[control] ?: Long.MIN_VALUE/2)<DEBOUNCE){rejected++;return false}
         edges[control]=now
         if(pending!=null){rejected++;return false}
-        pending=Request(control,now+if(preparing)PREPARE_TTL else LIVE_TTL,now,preparing)
+        pending=Request(control,now+LIVE_TTL,now)
         return true
     }
     fun expire(now:Long):Boolean {
