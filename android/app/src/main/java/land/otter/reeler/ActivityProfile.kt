@@ -43,7 +43,7 @@ data class ActivityProfile(
         require(title.length in 1..60 && title.none { it.isISOControl() }) { "Enter an activity name" }
         require(packageId.length <= 200 && (packageId.isEmpty() || packageId.matches(Regex("[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+")))) { "Invalid app package" }
         require(readyTarget.length <= 180 && readyTarget.none { it.isISOControl() }) { "Invalid ready-screen target" }
-        require(startup.size <= 5 && startup.all { it.kind == StepKind.CLICK || it.kind == StepKind.WAIT }) { "Startup supports only named navigation targets and waits" }
+        require(startup.size <= 5) { "Too many startup steps" }
         require(buttons.values.all { it.size <= 5 }) { "Too many button steps" }
         require(sounds.values.all { it in setOf("default","none","beep","ack") }) { "Unknown sound" }
     }
@@ -61,8 +61,8 @@ data class ActivityProfile(
                 Control.entries.associateWith { ActionStep.sequence(raw.optJSONArray(it.name)) }.filterValues { it.isNotEmpty() },
                 Control.entries.associateWith { sound.optString(it.name,"default") }.filterValues { it != "default" })
         }
-        // Initial editable examples only. No runtime special cases for either app.
-        fun examples(): List<ActivityProfile> {
+        // Previous release's exact factory entries, used only to remove untouched defaults on upgrade.
+        internal fun legacyExamples(): List<ActivityProfile> {
             val buttons = mapOf(Control.NEXT to listOf(ActionStep(StepKind.SWIPE)),
                 Control.LIKE to listOf(ActionStep(StepKind.CLICK,"Like")),
                 Control.PREVIOUS to listOf(ActionStep(StepKind.SWIPE,y=25,toY=75)))
@@ -73,12 +73,12 @@ data class ActivityProfile(
                     startup=listOf(ActionStep(StepKind.CLICK,"Shorts")),buttons=buttons)
             )
         }
-        fun parseList(raw: JSONArray?): List<ActivityProfile> {
-            if(raw == null) return examples()
+        fun parseList(raw: JSONArray?, migrate: Boolean = false): List<ActivityProfile> {
+            if(raw == null) return emptyList()
             require(raw.length() <= 24) { "At most 24 activities" }
             val profiles = (0 until raw.length()).map { parse(raw.getJSONObject(it)) }
             require(profiles.map { it.id }.distinct().size == profiles.size) { "Activity commands must be unique" }
-            return profiles
+            return if(migrate) profiles.filterNot { it in legacyExamples() } else profiles
         }
     }
 }

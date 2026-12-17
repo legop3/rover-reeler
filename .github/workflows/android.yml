@@ -55,7 +55,11 @@ jobs:
           assert request('1 grab 1 /etc/passwd 0123456789abcdef') == 'R 1 2'
           assert request('2 arbitrary') == 'R 2 2'
           assert request('3 release 1') == 'R 3 0'
-          assert request('4 list').startswith(('D 4 ', 'R 4 ')) 
+          assert request('4 launch com.example.app') == 'R 4 2'
+          assert request('5 tap -1 0') == 'R 5 2'
+          assert request('6 swipe 1 2 3 4 999999') == 'R 6 2'
+          assert request('7 desktopkey 999') == 'R 7 2'
+          assert request('8 list').startswith(('D 8 ', 'R 8 ')) 
           p.stdin.close()
           assert p.wait(timeout=5) == 0
           PY

@@ -14,6 +14,7 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** Single owner of configuration, status and MRR lifecycle. */
@@ -95,7 +96,7 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
                 "select" -> station.select(j.getString("activity"))
                 "saveProfile" -> station.saveProfile(ActivityProfile.parse(j.getJSONObject("profile")),j.optString("previousId",""))
                 "deleteProfile" -> station.deleteProfile(j.getString("activity"))
-                "openApp", "inspectApp", "checkActivity", "testStartup" -> station.setup(j.getString("activity"),j.getString("operation"))
+                "openApp", "checkActivity", "testStartup" -> station.setup(j.getString("activity"),j.getString("operation"))
                 "learn" -> station.learn(Control.valueOf(j.getString("control")), j.getString("device"))
                 "cancelLearn" -> station.cancelLearn()
                 "clear" -> station.clear(Control.valueOf(j.getString("control")))
@@ -104,6 +105,16 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
             }
             publish(); snapshot
         }.get(8, TimeUnit.SECONDS)
+    }
+
+    fun desktop(raw:String):String {
+        val j=JSONObject(raw)
+        val result=CompletableFuture<JSONObject>()
+        executor.execute {
+            try { check(configError==null) { "Configuration needs recovery" }; station.desktop(j,result) }
+            catch(e:Exception) { result.completeExceptionally(e) }
+        }
+        return result.get(30,TimeUnit.SECONDS).toString()
     }
 
     fun retryRoot() { executor.execute { checkRoot() } }

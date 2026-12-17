@@ -12,8 +12,9 @@ class CoreTest {
     @Test fun learnedBindingsPersistAndRejectDuplicateInputs() {
         val first = Binding("0123456789abcdef", "Controller", InputCode(1, 30, 1))
         val second = Binding("0123456789abcdef", "Controller", InputCode(3, 16, -1))
-        val config = Config(activity = "youtube", armed = true, idleSeconds = 180,
-            bindings = mapOf(Control.NEXT to first, Control.LIKE to second))
+        val profile=ActivityProfile("video","Video","org.example.video",buttons=mapOf(Control.NEXT to listOf(ActionStep(StepKind.TAP))))
+        val config = Config(activity = profile.id, armed = true, idleSeconds = 180,
+            bindings = mapOf(Control.NEXT to first, Control.LIKE to second),profiles=listOf(profile))
         assertEquals(config, Config.parse(config.json()))
         assertEquals(Config(), Config.parse(JSONObject()))
         val duplicate = config.copy(bindings = mapOf(Control.NEXT to first, Control.LIKE to first))
@@ -32,9 +33,33 @@ class CoreTest {
         assertEquals("arcade",publicCommand("reeler Arcade","reeler",setOf("arcade")))
         assertNull(publicCommand("reeler arcade","reeler"))
         assertEquals(emptyList<ActivityProfile>(),Config.parse(Config(activity="",profiles=emptyList()).json()).profiles)
-        assertEquals(ActivityProfile.examples(),Config.parse(JSONObject()).profiles)
+        assertTrue(Config.parse(JSONObject()).profiles.isEmpty())
         try { ActivityProfile("reboot","Bad","org.example.app"); fail("Reserved command accepted") }
         catch (_: IllegalArgumentException) {}
+    }
+    @Test fun untouchedLegacyDefaultsRemovedButOwnerProfilesSurvive() {
+        val examples=ActivityProfile.legacyExamples()
+        val edited=examples.first().copy(title="My edited activity")
+        val custom=ActivityProfile("arcade","Arcade","org.example.arcade",buttons=mapOf(Control.NEXT to listOf(ActionStep(StepKind.SWIPE))))
+        val old=Config(server="https://example.org",activity=examples.last().id,armed=true,
+            profiles=listOf(edited,examples.last(),custom),bindings=mapOf(Control.NEXT to Binding("0123456789abcdef","Controller",InputCode(1,30,1))))
+        val migrated=Config.parse(old.json().apply { remove("profileSchema") })
+        assertEquals(listOf(edited,custom),migrated.profiles)
+        assertEquals(old.bindings,migrated.bindings)
+        assertEquals(old.server,migrated.server)
+        assertFalse(migrated.armed)
+        assertEquals(migrated,Config.parse(migrated.json()))
+        assertTrue(Config.parse(JSONObject()).profiles.isEmpty())
+    }
+    @Test fun visualGesturesScaleAndRejectInvalidPoints() {
+        val gesture=ScreenGesture.parse(JSONObject().put("x",0.5).put("y",0.25).put("toX",0.5).put("toY",0.75)
+            .put("swipe",true).put("duration",300),1080,2400)
+        assertEquals(540,gesture.x)
+        assertEquals(600,gesture.y)
+        assertEquals(1799,gesture.toY)
+        assertTrue(gesture.swipe)
+        val invalid=JSONObject().put("x",1.1).put("y",0.2).put("toX",0.2).put("toY",0.3)
+        try { ScreenGesture.parse(invalid,1080,2400);fail("Out of screen gesture accepted") } catch(_:IllegalArgumentException){}
     }
     @Test fun rejectsInvalidConfig() {
         for (bad in listOf(

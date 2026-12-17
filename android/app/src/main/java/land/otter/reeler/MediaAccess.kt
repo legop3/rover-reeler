@@ -4,16 +4,16 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 enum class Surface { OTHER, HOME, READY, BLOCKED, UNKNOWN, UNAVAILABLE }
 data class MediaResult(val surface: Surface, val message: String, val dispatched: Boolean = false, val completed: Boolean = false)
@@ -86,21 +86,53 @@ class MediaAccess : AccessibilityService() {
             else -> "App screen unavailable"
         })
     }
-    // Explicit owner-only inspection of UI controls in the selected foreground app.
-    // No content collection, password fields, or background app inspection.
-    fun targets(profile: ActivityProfile): JSONArray = onMain {
+    /** Human maintenance text entry, never part of a recorded activity.
+     * Do not keep the text, expose it through state or use a shell command. */
+    fun enterText(text:String,allowed:()->Boolean):Boolean = onMain {
+        if(!allowed()) return@onMain false
+        val node=rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@onMain false
+        if(!node.isEditable || !node.isEnabled || !node.isVisibleToUser) return@onMain false
+        val args=Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text) }
+        allowed() && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
+    }
+    /** Derive a unique semantic target from the demonstrated point. If the
+     * app does not expose a suitable control, teach a relative gesture. */
+    private fun targetAt(page: Page,x:Int,y:Int,clickable:Boolean):String? {
+        val matchesAt=page.nodes.filter { n ->
+            if(!n.isVisibleToUser || n.isEditable || n.isPassword) false
+            else if(clickable && !n.isClickable) false
+            else Rect().also { n.getBoundsInScreen(it) }.contains(x,y)
+        }.sortedBy { n ->
+            val b=Rect().also { n.getBoundsInScreen(it) }
+            b.width().toLong()*b.height()
+        }
+        for(n in matchesAt) {
+            val id=listOfNotNull(n.viewIdResourceName?.let { "id:$it" })
+            val text=labels(n).filter { it.length<=100 }
+            // Prefer the demonstrated visible label for a click, so a changed
+            // state such as Like -> Unlike is not accidentally toggled.
+            val candidates=if(clickable) text+id else id+text
+            for(t in candidates) {
+                if(t.length in 1..180 && t.none { it.isISOControl() } && page.nodes.count { matches(it,t) }==1) return t
+            }
+        }
+        return null
+    }
+    fun teachReady(profile:ActivityProfile,g:ScreenGesture):String = onMain {
         val page=inspect(profile)
-        if(page.surface !in setOf(Surface.READY,Surface.HOME)) return@onMain JSONArray()
-        val choices=page.nodes.filter { it.isVisibleToUser && !it.isPassword && !it.isEditable }
-            .filter { it.isClickable || it.viewIdResourceName != null }
-            .mapNotNull { n ->
-                val id=n.viewIdResourceName
-                val label=labels(n).firstOrNull()?.take(100)
-                val target=id?.let { "id:$it" } ?: label ?: return@mapNotNull null
-                if(target.length>180 || target.any { it.isISOControl() }) null
-                else JSONObject().put("target",target).put("label",label ?: id?.substringAfterLast('/') ?: target)
-            }.distinctBy { it.getString("target") }.take(80)
-        JSONArray(choices)
+        check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup first" }
+        targetAt(page,g.x,g.y,false) ?: error("This part of the screen has no unique UI control. Choose another, or use app-only readiness.")
+    }
+    fun teachGesture(profile:ActivityProfile,g:ScreenGesture):ActionStep = onMain {
+        val page=inspect(profile)
+        check(page.surface in setOf(Surface.READY,Surface.HOME)) { "Open the selected app and finish any human setup before recording" }
+        val b=page.bounds
+        check(b.width()>50 && b.height()>50 && b.contains(g.x,g.y) && b.contains(g.toX,g.toY)) { "Demonstrate the gesture inside the selected app" }
+        if(!g.swipe) targetAt(page,g.x,g.y,true)?.let { return@onMain ActionStep(StepKind.CLICK,it) }
+        fun x(v:Int)=((v-b.left)*100f/b.width()).roundToInt().coerceIn(1,99)
+        fun y(v:Int)=((v-b.top)*100f/b.height()).roundToInt().coerceIn(1,99)
+        ActionStep(if(g.swipe) StepKind.SWIPE else StepKind.TAP,x=x(g.x),y=y(g.y),
+            toX=x(g.toX),toY=y(g.toY),duration=g.duration)
     }
     private fun step(profile: ActivityProfile,s: ActionStep,root: RootAccess,allowed: ()->Boolean): Boolean {
         if(!allowed()) return false

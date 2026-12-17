@@ -1,6 +1,10 @@
 package land.otter.reeler
 
 import android.content.Context
+import android.content.Intent
+import android.content.ComponentName
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -9,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** One root grant per service lifetime. The native broker owns every grab and
  * accepts only typed fixed operations over the private subprocess pipes. */
-class RootAccess(context: Context) : AutoCloseable {
+class RootAccess(private val context: Context) : AutoCloseable {
     data class Result(val ok: Boolean, val message: String)
     data class Reply(val code: Int, val rows: List<String>)
     private data class Request(val future: CompletableFuture<Reply> = CompletableFuture(), val rows: MutableList<String> = ArrayList())
@@ -66,7 +70,7 @@ class RootAccess(context: Context) : AutoCloseable {
     private fun submit(command: String): Pair<Int, Request> = synchronized(mutex) {
         val p = process ?: error("Root session not connected")
         check(p.isAlive) { "Root session disconnected" }
-        check(command.matches(Regex("[a-zA-Z0-9_./ -]+")))
+        check(command.matches(Regex("[a-zA-Z0-9_./ \\$-]+")))
         val id = sequence.incrementAndGet()
         val request = Request()
         requests[id] = request
@@ -74,7 +78,7 @@ class RootAccess(context: Context) : AutoCloseable {
         catch(e: Exception) { requests.remove(id); disconnect(); throw e }
         id to request
     }
-    fun request(command: String, seconds: Long = 8): Reply {
+    fun request(command: String, seconds: Long = 20): Reply {
         val (id, request) = submit(command)
         return try { request.future.get(seconds, TimeUnit.SECONDS) }
         catch (e: Exception) { synchronized(mutex) { disconnect() }; throw e }
@@ -82,7 +86,10 @@ class RootAccess(context: Context) : AutoCloseable {
     }
     private fun execute(command: String): Result = try {
         val reply = request(command)
-        Result(reply.code == 0, if (reply.code == 0) "OK" else "$command failed (${reply.code})")
+        val detail=reply.rows.joinToString(" ").trim().take(800)
+        val ok=reply.code==0 && !detail.contains("Error:",ignoreCase=true) && !detail.contains("Error type",ignoreCase=true) &&
+            !detail.contains("Exception",ignoreCase=true) && !detail.contains("Status: timeout",ignoreCase=true)
+        Result(ok,if(ok) detail.ifBlank { "OK" } else "$command failed (${reply.code}): ${detail.ifBlank { "Android returned no diagnostic output" }}")
     } catch (e: Exception) { Result(false, e.message ?: "Root operation failed") }
     fun check(): Result = try {
         open()
@@ -92,7 +99,27 @@ class RootAccess(context: Context) : AutoCloseable {
     fun allowOverlay() = execute("overlay")
     fun allowMediaAccess() = execute("accessibility")
     fun screen(on: Boolean) = execute(if (on) "screen on" else "screen off")
-    fun launch(profile: ActivityProfile) = execute("launch ${profile.packageId}")
+    fun launch(profile: ActivityProfile): Result {
+        val pm=context.packageManager
+        val component=pm.getLaunchIntentForPackage(profile.packageId)?.component
+            ?: pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(profile.packageId),0).firstOrNull()?.activityInfo?.let { ComponentName(it.packageName,it.name) }
+            ?: return Result(false,"No launchable activity found for ${profile.title}")
+        return execute("launch ${component.flattenToString()}")
+    }
+    fun screenshot(): ByteArray {
+        val reply=request("snapshot",20)
+        check(reply.code==0) { "Android screen capture failed (${reply.code})" }
+        val out=ByteArrayOutputStream()
+        for(row in reply.rows){
+            out.write(Base64.decode(row,Base64.DEFAULT))
+            check(out.size()<=12*1024*1024) { "Screen capture exceeds limit" }
+        }
+        return out.toByteArray()
+    }
+    fun tap(x:Int,y:Int)=execute("tap $x $y")
+    fun swipe(x:Int,y:Int,toX:Int,toY:Int,ms:Int)=execute("swipe $x $y $toX $toY $ms")
+    fun desktopKey(code:Int)=execute("desktopkey $code")
     fun key(code: Int) = execute("key $code")
     fun grab(device: ControllerDevice, ready: () -> Unit, press: (InputCode) -> Unit, stopped: () -> Unit): Int {
         val token = sequence.incrementAndGet()

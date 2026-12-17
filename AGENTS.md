@@ -85,6 +85,7 @@ Simple operation may require sophisticated internal engineering. Do not transfer
 Design the complete user workflow, not just the individual interface elements.
 
 - Make common operations natural, obvious and easy.
+- Teach activity actions through the actual phone screen using the shared maintenance interaction system. Never require users to type coordinates, resource IDs or UI labels to configure normal actions. Use real Android launcher components and retain actionable command diagnostics.
 - Use sensible defaults.
 - Minimize required setup.
 - Make the software understandable without extensive documentation.
@@ -108,7 +109,7 @@ When adding functionality, consider how users discover it, configure it, use it 
 
 ## Configuration
 
-- External activities must be user-created, editable profiles for installed apps, not hardcoded integrations. Example profiles are data only and must be removable. Keep the same activity lifecycle for every profile.
+- External activities must be user-created, editable profiles for installed apps, not hardcoded integrations. Do not seed unverified default profiles. User-created profiles and edited legacy profiles must survive upgrades. Keep the same activity lifecycle for every profile.
 - Root operations and controller interception must share one long-lived privileged session; never invoke `su` during routine polling, button actions, or controller reconnects.
 
 - Provide defaults that work for most installations.

@@ -156,119 +156,244 @@ function Controller({ s, operate, busy, online }) {
     </Card>
   </>;
 }
-const controls = [['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
-const stepKinds = [['CLICK','Click visible UI control'],['TAP','Tap screen position'],['SWIPE','Swipe'],['KEY','Navigation/media key'],['WAIT','Wait']];
-const keyChoices = [[4,'Back'],[19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[23,'Select'],[62,'Space'],[66,'Enter'],[85,'Play/pause'],[86,'Stop playback'],[87,'Next track'],[88,'Previous track'],[126,'Play'],[127,'Pause']];
-const newStep = kind => ({kind,target:'',x:50,y:75,toX:50,toY:25,duration:200,key:66});
-const newProfile = () => ({id:'',title:'',packageId:'',enabled:true,readyTarget:'',startup:[],buttons:{},sounds:{}});
-function TargetField({label,value,onChange,targets}) {
-  return <Field label={label}>
-    <Input value={value} onChange={onChange} placeholder="Exact label or id:resource_name" maxLength={180}/>
-    {targets.length>0 && <select className="field-input px-2 py-2" aria-label={label+' from inspected screen'} value="" onChange={e=>{if(e.target.value) onChange(e.target.value);}}>
-      <option value="">Choose from inspected screen…</option>
-      {targets.map(t=><option key={t.target} value={t.target}>{t.label} ({t.target})</option>)}
-    </select>}
-  </Field>;
+const controls = [['startup','Startup navigation'],['NEXT','Front left'],['LIKE','Front right'],['PREVIOUS','Side']];
+const newProfile = () => ({id:'',title:'',packageId:'',enabled:false,readyTarget:'',startup:[],buttons:{},sounds:{}});
+const delayStep = duration => ({kind:'WAIT',duration});
+function stepName(step) {
+  if(step.kind==='WAIT') return 'Wait '+(step.duration/1000)+' s';
+  if(step.kind==='CLICK') return 'Click a learned control';
+  if(step.kind==='TAP') return 'Tap';
+  if(step.kind==='SWIPE') return Math.abs(step.toY-step.y)>=Math.abs(step.toX-step.x)
+    ? (step.toY<step.y?'Swipe up':'Swipe down') : (step.toX<step.x?'Swipe left':'Swipe right');
+  return 'Navigation key';
 }
-function SequenceEditor({steps,onChange,startup=false,targets=[]}) {
-  const kinds=startup?stepKinds.filter(k=>['CLICK','WAIT'].includes(k[0])):stepKinds;
-  const edit=(index,changes)=>onChange(steps.map((step,i)=>i===index?{...step,...changes}:step));
-  const number=(index,key,label,min,max)=><Field label={label}><Input type="number" min={min} max={max} required value={steps[index][key]} onChange={v=>edit(index,{[key]:v===''?'':Number(v)})}/></Field>;
-  return <div className="space-y-2">
-    {!steps.length && <Muted>{startup?'No extra navigation.':'No action assigned.'}</Muted>}
-    {steps.map((step,index)=><div key={index} className="border border-neutral-700 rounded p-2 space-y-2">
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label={'Step '+(index+1)}><select className="field-input px-2 py-2" value={step.kind} onChange={e=>edit(index,newStep(e.target.value))}>{kinds.map(k=><option key={k[0]} value={k[0]}>{k[1]}</option>)}</select></Field>
-        <Button disabled={!index} onClick={()=>onChange(steps.map((s,i)=>i===index-1?step:i===index?steps[index-1]:s))}>Move up</Button>
-        <Button onClick={()=>onChange(steps.filter((_,i)=>i!==index))}>Remove step</Button>
-      </div>
-      {step.kind==='CLICK'&&<TargetField label="Control label or resource ID" value={step.target} targets={targets} onChange={target=>edit(index,{target})}/>}
-      {['TAP','SWIPE'].includes(step.kind)&&<div className="grid grid-cols-2 gap-2">
-        {number(index,'x','X (%)',1,99)}{number(index,'y','Y (%)',1,99)}
-        {step.kind==='SWIPE'&&<>{number(index,'toX','End X (%)',1,99)}{number(index,'toY','End Y (%)',1,99)}</>}
-      </div>}
-      {['SWIPE','WAIT'].includes(step.kind)&&number(index,'duration','Duration (ms)',50,3000)}
-      {step.kind==='KEY'&&<Field label="Key"><select className="field-input px-2 py-2" value={step.key} onChange={e=>edit(index,{key:Number(e.target.value)})}>{keyChoices.map(k=><option key={k[0]} value={k[0]}>{k[1]}</option>)}</select></Field>}
-    </div>)}
-    <Button disabled={steps.length>=5} onClick={()=>onChange([...steps,newStep(startup?'CLICK':'SWIPE')])}>Add step</Button>
-  </div>;
+
+/** One screen surface for human maintenance and visual teaching. Pointer
+ * coordinates are derived from the rendered phone image, never typed. */
+function PhoneScreen({enabled,packageId='',teaching='',onTeach,onReady,limitReached=false}) {
+  const [frame,setFrame]=useState(null),[working,setWorking]=useState(false),[message,setMessage]=useState('');
+  const [started,setStarted]=useState(false);
+  const image=useRef(null),pointer=useRef(null),inFlight=useRef(null),alive=useRef(false),manual=useRef(false);
+  const [text,setText]=useState(''),[key,setKey]=useState(66);
+  async function call(body) {
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+    try {return await api('desktop',body,controller.signal);}
+    finally {clearTimeout(timer);}
+  }
+  useEffect(()=>{
+    alive.current=true;
+    return ()=>{alive.current=false;pointer.current=null;};
+  },[]);
+  useEffect(()=>{
+    if(!enabled||!started) return;
+    let live=true;
+    async function refresh(){
+      if(!live||document.hidden||manual.current||pointer.current||inFlight.current)return;
+      const promise=call({operation:'frame'});
+      inFlight.current=promise;
+      try {
+        const next=await promise;
+        if(live&&!pointer.current&&!manual.current){setFrame(next);setMessage(m=>m.startsWith('Screen: ')?'':m);}
+      } catch(e) {if(live&&!manual.current)setMessage('Screen: '+e.message);}
+      finally {if(inFlight.current===promise)inFlight.current=null;}
+    }
+    refresh();
+    const timer=setInterval(refresh,900);
+    return ()=>{live=false;clearInterval(timer);pointer.current=null;};
+  },[enabled,started]);
+  async function operation(body,after){
+    if(!enabled||manual.current)return;
+    manual.current=true;setWorking(true);setMessage('');
+    try {
+      // Let an in-flight capture finish before sending a pointer action.
+      if(inFlight.current) await inFlight.current.catch(()=>{});
+      const result=await call(body);
+      if(!alive.current)return;
+      if(result.message)setMessage(result.message);
+      if(body.operation!=='readyTarget')setFrame(null);
+      after?.(result);
+      setStarted(true);
+    }catch(e){if(alive.current)setMessage(e.message);}
+    finally{manual.current=false;if(alive.current)setWorking(false);}
+  }
+  function point(e){
+    const rect=image.current.getBoundingClientRect();
+    return {x:Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width)),
+      y:Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height))};
+  }
+  function down(e){
+    if(!enabled||working||!frame||limitReached||e.button!==0)return;
+    e.preventDefault();
+    pointer.current={...point(e),time:performance.now(),id:e.pointerId,frame:frame.frame};
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function up(e){
+    const p=pointer.current;if(!p||p.id!==e.pointerId)return;
+    const end=point(e);pointer.current=null;
+    const swipe=Math.hypot(end.x-p.x,end.y-p.y)>0.025;
+    const body={operation:teaching==='ready'?'readyTarget':teaching?'teach':'gesture',packageId,
+      frame:p.frame,x:p.x,y:p.y,toX:swipe?end.x:p.x,toY:swipe?end.y:p.y,
+      swipe,duration:Math.max(80,Math.min(1200,Math.round(performance.now()-p.time)))};
+    if(teaching==='ready'&&swipe){setMessage('Tap a control to identify the ready screen.');return;}
+    operation(body,result=>{if(result.step)onTeach?.(result.step);if(result.target)onReady?.(result.target);});
+  }
+  return <Card title="Phone screen" meta={!enabled?'Maintenance required':working?'Working':started?'Live preview':'Stopped'}>
+    <Muted>{teaching==='ready'?'Tap a visible control unique to the ready screen. This does not activate it.':
+      teaching?'Demonstrate the action by tapping or dragging on the phone image. Each successful demonstration is recorded.':
+      'Tap or drag to operate the phone. This is human maintenance, not a rover button action.'}</Muted>
+    <div className="flex flex-wrap gap-2">
+      {packageId&&<Button disabled={!enabled||working} onClick={()=>operation({operation:'openApp',packageId})}>Open selected app</Button>}
+      <Button disabled={!enabled||working} onClick={()=>operation({operation:'wake'})}>Wake screen</Button>
+      <Button disabled={!enabled||working} onClick={()=>{setStarted(v=>!v);setFrame(null);}}>{started?'Stop preview':'Start preview'}</Button>
+      {!teaching&&[[4,'Back'],[3,'Home'],[187,'Recent apps']].map(([key,label])=><Button key={key} disabled={!enabled||working} onClick={()=>operation({operation:'desktopKey',key})}>{label}</Button>)}
+    </div>
+    {!teaching&&<div className="flex items-end gap-2">
+      <Field label="Replace focused text"><Input value={text} onChange={setText} maxLength={512} autoComplete="off"/></Field>
+      <Button disabled={!enabled||working||!text} onClick={()=>operation({operation:'text',text},()=>setText(''))}>Enter text</Button>
+    </div>}
+    {teaching&&teaching!=='ready'&&<div className="flex items-end gap-2">
+      <Field label="Teach navigation key"><select className="field-input px-2 py-2" value={key} onChange={e=>setKey(Number(e.target.value))}>
+        {[[4,'Back'],[19,'Up'],[20,'Down'],[21,'Left'],[22,'Right'],[23,'Select'],[62,'Space'],[66,'Enter'],[85,'Play/pause'],[87,'Next track'],[88,'Previous track']].map(([code,label])=><option key={code} value={code}>{label}</option>)}
+      </select></Field>
+      <Button disabled={!enabled||working||limitReached} onClick={()=>operation({operation:'teachKey',packageId,key},r=>onTeach?.(r.step))}>Demonstrate key</Button>
+    </div>}
+    {message&&<p role="status" className="text-sm">{message}</p>}
+    {limitReached&&<Muted>Five steps recorded. Remove a step or choose another action.</Muted>}
+    {started&&frame&&enabled&&<div className="flex justify-center">
+      <img ref={image} src={'data:image/jpeg;base64,'+frame.image} alt="Live phone screen" draggable={false}
+        className="max-w-full max-h-[72vh] w-auto h-auto touch-none select-none cursor-crosshair"
+        onPointerDown={down} onPointerUp={up} onPointerCancel={()=>{pointer.current=null;}}/>
+    </div>}
+    {started&&!frame&&<Muted>Waiting for the phone screen…</Muted>}
+    <Muted>Use this page from another device on your LAN. The phone's own configuration view cannot remain foreground while teaching another app.</Muted>
+  </Card>;
 }
 function Activities({s, operate, busy, online}) {
   const station=s?.station;
   const [editing,setEditing]=useState(null),[profile,setProfile]=useState(null),[deleting,setDeleting]=useState(null);
-  const [appSearch,setAppSearch]=useState('');
+  const [appSearch,setAppSearch]=useState(''),[teaching,setTeaching]=useState('');
   if(!station) return <Card title="Activities">Waiting for appliance service…</Card>;
-  const apps=station.apps||[], profiles=station.available||[];
-  const locked=busy||!online, canEdit=!locked&&station.maintenance&&!station.setupBusy;
-  const start=p=>{setEditing(p?.id||'');setProfile(p?{...newProfile(),...p,buttons:{...p.buttons},sounds:{...p.sounds}}:newProfile());setAppSearch('');setDeleting(null);};
+  const apps=station.apps||[],profiles=station.available||[];
+  const locked=busy||!online,canEdit=!locked&&station.maintenance&&!station.setupBusy;
+  const start=p=>{
+    setEditing(p?.id||'');setProfile(p?{...newProfile(),...p,buttons:{...p.buttons},sounds:{...p.sounds}}:newProfile());
+    setAppSearch('');setDeleting(null);setTeaching('');
+  };
   const change=(key,value)=>setProfile(p=>({...p,[key]:value}));
-  const targets=station.setupProfile===editing&&profiles.some(m=>m.id===editing&&m.packageId===profile?.packageId)?station.targets||[]:[];
-  async function save(e) {
+  const steps=(key,p=profile)=>key==='startup'?p.startup:(p.buttons[key]||[]);
+  const setSteps=(key,list)=>setProfile(p=>key==='startup'?{...p,startup:list}:{...p,buttons:{...p.buttons,[key]:list}});
+  const addStep=step=>{
+    if(!controls.some(([key])=>key===teaching))return;
+    setProfile(p=>{
+      const list=steps(teaching,p);if(list.length>=5)return p;
+      return teaching==='startup'?{...p,startup:[...list,step]}:{...p,buttons:{...p.buttons,[teaching]:[...list,step]}};
+    });
+  };
+  const recorded=profile&&Object.values(profile.buttons).some(list=>list.some(step=>step.kind!=='WAIT'));
+  async function save(e){
     e.preventDefault();
-    if(!canEdit||!profile) return;
+    if(!canEdit||!profile)return;
     const {id,title,packageId,enabled,readyTarget,startup,buttons,sounds}=profile;
-    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled,readyTarget,startup,buttons,sounds}});
-    if(ok){setEditing(id.trim().toLowerCase());setProfile(null);}
+    const ok=await operate('saveProfile',{previousId:editing,profile:{id,title,packageId,enabled:enabled&&!!recorded,readyTarget,startup,buttons,sounds}});
+    if(ok){setProfile(null);setTeaching('');setEditing(null);}
   }
-  const setupDisabled=locked||!station.maintenance||!s.root||station.setupBusy;
+  function chooseApp(packageId){
+    const app=apps.find(a=>a.packageId===packageId);
+    setProfile(p=>{
+      const title=p.title||app?.label||'';
+      const id=p.id||title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,24);
+      return {...p,packageId,title,id,readyTarget:'',startup:[],buttons:{},enabled:false};
+    });setTeaching('');
+  }
   return <>
     <Card title="Activities" meta={station.maintenance?'Maintenance':'Active'}>
-      <Muted>Create an activity for any installed launchable Android app. Activities share the same three physical controls, but each profile has its own actions and chat command. Edit in maintenance mode.</Muted>
+      <p>{station.title}: {station.status}</p>
+      {!profiles.length&&<Muted>No activities yet. Add an app and teach its controls to get started.</Muted>}
       <div className="flex flex-wrap gap-2">
         {!station.maintenance&&<Button disabled={locked} onClick={()=>operate('maintenance')}>Enter maintenance</Button>}
         <Button disabled={!canEdit||profile!==null} onClick={()=>start(null)}>Add activity</Button>
       </div>
-      <p>{station.title}: {station.status}</p>
     </Card>
-    {profile!==null&&<form className={'flex flex-col '+themeGapClass} onSubmit={save}>
-      <Card title={editing?'Edit activity':'Add activity'}>
-        <fieldset disabled={!canEdit} className="space-y-3 min-w-0">
-          <Field label="Activity name"><Input value={profile.title} required maxLength={60} onChange={v=>change('title',v)}/></Field>
-          <Field label="Chat command"><Input value={profile.id} required pattern="[a-z0-9][a-z0-9_\-]{0,23}" maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
-          <Muted>{s.config.command} {profile.id||'activity'}</Muted>
-          <Field label="Find installed app"><Input value={appSearch} onChange={setAppSearch} placeholder="Search apps"/></Field>
-          <Field label="Android app"><select required className="field-input px-2 py-2" value={profile.packageId} onChange={e=>change('packageId',e.target.value)}>
-            <option value="">Choose an app</option>
-            {profile.packageId&&!apps.some(a=>a.packageId===profile.packageId)&&<option value={profile.packageId}>{profile.packageId} (unavailable)</option>}
-            {apps.filter(a=>a.packageId===profile.packageId||(a.label+' '+a.packageId).toLowerCase().includes(appSearch.toLowerCase())).map(a=><option key={a.packageId} value={a.packageId}>{a.label} ({a.packageId})</option>)}
-          </select></Field>
-          <Check label="Enabled for activity selection and MRR chat" checked={profile.enabled} onChange={v=>change('enabled',v)}/>
-          <TargetField label="Ready-screen target (optional)" value={profile.readyTarget} onChange={v=>change('readyTarget',v)} targets={targets}/>
-          <Muted>Leave readiness blank to accept any screen of the chosen app. For a specific screen, choose a visible control unique to it. Use a remote browser to inspect the phone while the app is foreground.</Muted>
-        </fieldset>
+    {profile!==null&&<>
+      <Card title={editing?'Edit activity':'Create activity'}>
+        <Field label="Find installed app"><Input value={appSearch} onChange={setAppSearch} placeholder="Search apps"/></Field>
+        <Field label="Android app"><select className="field-input px-2 py-2" value={profile.packageId} disabled={!canEdit}
+          onChange={e=>chooseApp(e.target.value)}>
+          <option value="">Choose an app</option>
+          {profile.packageId&&!apps.some(a=>a.packageId===profile.packageId)&&<option value={profile.packageId}>{profile.packageId} (unavailable)</option>}
+          {apps.filter(a=>a.packageId===profile.packageId||(a.label+' '+a.packageId).toLowerCase().includes(appSearch.toLowerCase())).map(a=><option key={a.packageId} value={a.packageId}>{a.label}</option>)}
+        </select></Field>
+        <Field label="Activity name"><Input value={profile.title} maxLength={60} onChange={v=>change('title',v)}/></Field>
+        <Field label="Chat command"><Input value={profile.id} maxLength={24} onChange={v=>change('id',v.toLowerCase())}/></Field>
+        <Muted>{s.config.command} {profile.id||'activity'}</Muted>
       </Card>
-      <Card title="Startup navigation"><Muted>Optional named UI clicks and waits to reach the activity screen. Startup navigation runs once when preparing the activity screen; failed navigation requires attention, not repeated blind clicks.</Muted>
-        <fieldset disabled={!canEdit}><SequenceEditor startup steps={profile.startup} onChange={v=>change('startup',v)} targets={targets}/></fieldset>
-      </Card>
-      {controls.map(([key,label])=><Card title={label} key={key}>
-        <fieldset disabled={!canEdit} className="space-y-2">
-          <SequenceEditor steps={profile.buttons[key]||[]} onChange={v=>change('buttons',{...profile.buttons,[key]:v})} targets={targets}/>
-          <Field label={label+' sound'}><select className="field-input px-2 py-2" value={profile.sounds[key]||'default'} onChange={e=>change('sounds',{...profile.sounds,[key]:e.target.value})}>
+      {profile.packageId&&<>
+        <Card title="Teach the activity">
+          <Muted>Open the app and navigate normally. Select what you want to teach, then demonstrate it on the live phone screen below.</Muted>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={()=>setTeaching('')}>Navigate normally</Button>
+            <Button onClick={()=>setTeaching('startup')}>Teach startup</Button>
+            <Button onClick={()=>setTeaching('ready')}>Teach ready screen</Button>
+            {controls.slice(1).map(([key,label])=><Button key={key} onClick={()=>setTeaching(key)}>Teach {label.toLowerCase()}</Button>)}
+          </div>
+          <p className="font-semibold">{teaching==='ready'?'Learning ready screen':controls.find(([key])=>key===teaching)?.[1]||'Human navigation'}</p>
+          {teaching==='startup'&&<Muted>Demonstrate only the navigation needed to reach the activity, not its recreational button actions.</Muted>}
+          {teaching&&teaching!=='ready'&&<Button disabled={steps(teaching).length>=5} onClick={()=>addStep(delayStep(1000))}>Add one-second wait</Button>}
+        </Card>
+        <PhoneScreen key={profile.packageId} enabled={online&&s.root&&station.maintenance} packageId={profile.packageId}
+          teaching={teaching} limitReached={!!teaching&&teaching!=='ready'&&steps(teaching).length>=5}
+          onTeach={addStep} onReady={target=>{change('readyTarget',target);setTeaching('');}}/>
+        <Card title="Ready screen" meta={profile.readyTarget?'Learned':'Any screen of app'}>
+          <Muted>Optionally teach a visible control that identifies the intended screen.</Muted>
+          <Button disabled={!profile.readyTarget} onClick={()=>change('readyTarget','')}>Use any screen of app</Button>
+        </Card>
+        {controls.map(([key,label])=><Card title={label} key={key} meta={steps(key).length+' steps'}>
+          {steps(key).length===0&&<Muted>{key==='startup'?'No extra navigation needed':'Not taught yet'}</Muted>}
+          {steps(key).map((step,index)=><div key={index} className="flex items-center justify-between gap-2">
+            <span>{index+1}. {stepName(step)}</span>
+            <div className="flex gap-1"><Button disabled={!index} onClick={()=>setSteps(key,steps(key).map((s,i)=>i===index-1?step:i===index?steps(key)[index-1]:s))}>Move up</Button>
+              <Button onClick={()=>setSteps(key,steps(key).filter((_,i)=>i!==index))}>Remove</Button></div>
+          </div>)}
+          {key!=='startup'&&<Field label={label+' sound'}><select className="field-input px-2 py-2" value={profile.sounds[key]||'default'}
+            onChange={e=>change('sounds',{...profile.sounds,[key]:e.target.value})}>
             <option value="default">Default</option><option value="none">None</option><option value="beep">Beep</option><option value="ack">Confirmation</option>
-          </select></Field>
-        </fieldset>
-      </Card>)}
-      <Card title="Save profile"><div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={!canEdit}>Save activity</Button><Button onClick={()=>{setProfile(null);setEditing(null);}}>Cancel</Button>
-      </div></Card>
-    </form>}
-    {profiles.map(m=><Card key={m.id} title={m.title} meta={!m.enabled?'Disabled':!m.installed?'App unavailable':m.id===station.activity?'Selected':'Available'}>
-      <p className="text-sm">{m.appLabel||m.packageId||'No app selected'}</p>
+          </select></Field>}
+        </Card>)}
+      </>}
+      <form onSubmit={save}>
+        <Card title="Save activity">
+          <Check label="Enable for rover use and MRR chat" checked={profile.enabled} onChange={v=>change('enabled',v&&!!recorded)}/>
+          {!recorded&&<Muted>Teach at least one physical button before enabling this activity.</Muted>}
+          <div className="flex gap-2">
+            <Button type="submit" disabled={!canEdit||!profile.packageId||!profile.id||!profile.title}>Save activity</Button>
+            <Button onClick={()=>{setProfile(null);setEditing(null);setTeaching('');}}>Cancel</Button>
+          </div>
+        </Card>
+      </form>
+    </>}
+    {profiles.map(m=><Card key={m.id} title={m.title} meta={!m.enabled?'Disabled':!m.installed?'App unavailable':!m.available?'Setup required':m.id===station.activity?'Selected':'Available'}>
+      <p>{m.appLabel||m.packageId||'No app selected'}</p>
       <Muted>Chat: {s.config.command} {m.id}</Muted>
-      {!m.installed&&<Muted>Select the correct installed app using Edit activity.</Muted>}
+      {!m.installed&&<Muted>Choose the installed app using Edit activity.</Muted>}
+      {m.enabled&&!m.available&&m.installed&&<Muted>Teach at least one physical button before selecting this activity.</Muted>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={locked||!m.available||station.activity===m.id} onClick={()=>operate('select',{activity:m.id})}>{station.activity===m.id?'Selected':'Select activity'}</Button>
-        <Button disabled={!canEdit} onClick={()=>start(m)}>Edit activity</Button>
-        <Button disabled={setupDisabled||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>Open app for setup</Button>
-        <Button disabled={setupDisabled||!m.installed||!station.accessibility} onClick={()=>operate('inspectApp',{activity:m.id})}>Inspect app screen</Button>
-        <Button disabled={setupDisabled||!m.installed||!station.accessibility} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
-        <Button disabled={setupDisabled||!m.installed||!station.accessibility||!m.startup?.length} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
-        <Button disabled={!canEdit} onClick={()=>setDeleting(m.id)}>Remove activity</Button>
+        <Button disabled={!canEdit||profile!==null} onClick={()=>start(m)}>Edit activity</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed} onClick={()=>operate('openApp',{activity:m.id})}>Open app for setup</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility} onClick={()=>operate('checkActivity',{activity:m.id})}>Check readiness</Button>
+        <Button disabled={!canEdit||!s.root||!m.installed||!station.accessibility||!m.startup?.length} onClick={()=>operate('testStartup',{activity:m.id})}>Test startup</Button>
+        <Button disabled={!canEdit||profile!==null} onClick={()=>setDeleting(m.id)}>Remove activity</Button>
       </div>
-      {deleting===m.id&&<div className="space-y-2"><p>Remove this saved profile? The Android app is not uninstalled.</p><Button disabled={!canEdit} onClick={async()=>{if(await operate('deleteProfile',{activity:m.id})){setDeleting(null);if(editing===m.id)setProfile(null);}}}>Confirm removal</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
+      {deleting===m.id&&<div><p>Remove this profile? The Android app is not uninstalled.</p><Button disabled={!canEdit} onClick={async()=>{if(await operate('deleteProfile',{activity:m.id}))setDeleting(null);}}>Confirm removal</Button> <Button onClick={()=>setDeleting(null)}>Cancel</Button></div>}
       {station.setupProfile===m.id&&station.setupStatus&&<p role="status">{station.setupStatus}</p>}
-      {station.setupProfile===m.id&&station.targets?.length>0&&<Muted>{station.targets.length} visible controls inspected. Edit activity to select one for readiness or a click step.</Muted>}
     </Card>)}
+  </>;
+}
+function RemoteDesktop({s,operate,busy,online}) {
+  if(!s?.station)return <Card title="Phone screen">Waiting for appliance…</Card>;
+  return <>
+    {!s.station.maintenance&&<Card title="Maintenance"><Muted>Pause rover operation before controlling the phone.</Muted><Button disabled={busy||!online} onClick={()=>operate('maintenance')}>Enter maintenance</Button></Card>}
+    <PhoneScreen enabled={online&&s.root&&s.station.maintenance}/>
   </>;
 }
 function Diagnostics({ s }) {
@@ -363,16 +488,17 @@ function App() {
         {PAGE_THEME_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
       </select>}>
         <nav className="flex flex-wrap gap-1 p-1" aria-label="Configuration sections">
-          {['Overview', 'Controller', 'Activities', 'Settings', 'Diagnostics'].map(p => <button key={p} type="button" aria-current={p === page ? 'page' : undefined}
+          {['Overview', 'Controller', 'Activities', 'Phone screen', 'Settings', 'Diagnostics'].map(p => <button key={p} type="button" aria-current={p === page ? 'page' : undefined}
             className={(p === page ? 'button-dark' : 'surface') + ' px-3 py-2 text-sm'} onClick={() => setPage(p)}>{p}{p === 'Settings' && dirty ? ' *' : ''}</button>)}
         </nav>
       </CardFrame>
-      <Card title="Development build"><p className="text-amber-300 text-sm">Controller and activity operation need verification on actual hardware. Photo Booth and remote desktop are not available yet.</p></Card>
+      <Card title="Development build"><p className="text-amber-300 text-sm">Controller and activity operation need verification on actual hardware. Photo Booth is not available yet.</p></Card>
       {error && <Card title="Connection error"><p role="alert" className="text-red-300 text-sm">{error}</p></Card>}
       {notice && <Card title="Configuration"><p role="status" className="text-sm">{notice}</p></Card>}
       {page === 'Overview' && <Overview s={s} rootCheck={rootCheck} checking={checking || !online} operate={operate} busy={busy} online={online} />}
       {page === 'Controller' && <Controller s={s} operate={operate} busy={busy} online={online} />}
       {page === 'Activities' && <Activities s={s} operate={operate} busy={busy} online={online} />}
+      {page === 'Phone screen' && <RemoteDesktop s={s} operate={operate} busy={busy} online={online} />}
       {page === 'Settings' && <Settings s={s} draft={draft} edit={(key, value) => setDraft(current => ({ ...current, [key]: value }))}
         save={save} discard={() => setDraft({ ...saved })} busy={busy} dirty={dirty} online={online} />}
       {page === 'Diagnostics' && <Diagnostics s={s} />}

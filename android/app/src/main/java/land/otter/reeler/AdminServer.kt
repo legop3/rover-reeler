@@ -39,6 +39,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
                 when (session.uri) {
                     "/api/config" -> response(Response.Status.OK, "application/json", core.save(body))
                     "/api/station" -> response(Response.Status.OK, "application/json", core.operate(body))
+                    "/api/desktop" -> response(Response.Status.OK, "application/json", core.desktop(body))
                     "/api/root/check" -> { core.retryRoot(); json(Response.Status.ACCEPTED, JSONObject().put("accepted", true)) }
                     else -> json(Response.Status.NOT_FOUND, error("Not found"))
                 }
@@ -56,7 +57,7 @@ class AdminServer(private val context: Context, private val core: ApplianceCore)
         newFixedLengthResponse(status, mime, text).apply {
             addHeader("Cache-Control", "no-store")
             addHeader("X-Content-Type-Options", "nosniff")
-            addHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+            addHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
             addHeader("X-Frame-Options", "DENY")
         }
 }

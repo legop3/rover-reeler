@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <ctype.h>
+#include <limits.h>
 
 #define BITS(n) (((n) + 8) / 8)
 #define HAS(a,b) ((a)[(b)/8] & (1u << ((b)%8)))
@@ -136,34 +137,100 @@ static void input_event(struct grab *g) {
 }
 // Spawn only a fixed operation, never an arbitrary user-supplied shell line.
 // Timeout and parent EOF keep device grabs from surviving a dead application.
-static int run(char *const argv[]) {
-    pid_t pid = fork();
-    if (pid < 0) return 1;
-    if (pid == 0) {
-        int null = open("/dev/null", O_RDWR);
-        if (null < 0) _exit(126);
-        dup2(null, 0); dup2(null, 1); dup2(null, 2);
-        if (null > 2) close(null);
-        execv(argv[0], argv);
+// Child output is multiplexed into request rows, never into protocol commands.
+// Binary screenshot chunks are individually base64 encoded, so partial reads
+// need no special framing. Standard Android screencap respects secure surfaces.
+static void emit_binary(unsigned req,const unsigned char *data,size_t n) {
+    static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char out[4097]; size_t j=0;
+    for(size_t i=0;i<n;i+=3) {
+        unsigned a=data[i], b=i+1<n?data[i+1]:0, c=i+2<n?data[i+2]:0;
+        out[j++]=alphabet[a>>2]; out[j++]=alphabet[((a&3)<<4)|(b>>4)];
+        out[j++]=i+1<n?alphabet[((b&15)<<2)|(c>>6)]:'=';
+        out[j++]=i+2<n?alphabet[c&63]:'=';
+    }
+    out[j]=0; printf("D %u %s\n",req,out);
+}
+static int64_t milliseconds(void) {
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static int run(unsigned req,char *const argv[],int binary) {
+    int pipefd[2];
+    if(pipe(pipefd)) return 1;
+    fcntl(pipefd[0],F_SETFD,FD_CLOEXEC);
+    fcntl(pipefd[1],F_SETFD,FD_CLOEXEC);
+    pid_t pid=fork();
+    if(pid<0){close(pipefd[0]);close(pipefd[1]);return 1;}
+    if(pid==0){
+        close(pipefd[0]);
+        int null=open("/dev/null",O_RDWR);
+        if(null<0) _exit(126);
+        dup2(null,0); dup2(pipefd[1],1); dup2(binary?null:pipefd[1],2);
+        if(null>2) close(null);
+        if(pipefd[1]>2) close(pipefd[1]);
+        execv(argv[0],argv);
+        if(!binary) perror(argv[0]);
         _exit(127);
     }
-    for (int i=0; i<120; i++) {
-        int status = 0;
-        pid_t result = waitpid(pid, &status, WNOHANG);
-        if (result == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-        if (result < 0 && errno != EINTR) return 1;
-        struct pollfd p = {STDIN_FILENO, POLLHUP, 0};
-        if (poll(&p, 1, 50) > 0 && (p.revents & (POLLHUP|POLLERR|POLLNVAL))) break;
+    close(pipefd[1]);
+    int flags=fcntl(pipefd[0],F_GETFL,0);
+    if(flags>=0) fcntl(pipefd[0],F_SETFL,flags|O_NONBLOCK);
+    int status=0, finished=0, eof=0, failed=0;
+    size_t bytes=0, used=0;
+    char diagnostic[2049]={0};
+    int64_t deadline=milliseconds()+(binary?10000:7000);
+    while(!finished||!eof){
+        if(milliseconds()>=deadline){failed=1;break;}
+        if(!finished){
+            pid_t w=waitpid(pid,&status,WNOHANG);
+            if(w==pid) finished=1;
+            else if(w<0&&errno!=EINTR){failed=1;break;}
+        }
+        struct pollfd fds[2]={{eof?-1:pipefd[0],POLLIN,0},{STDIN_FILENO,0,0}};
+        int n=poll(fds,2,50);
+        if(n<0){if(errno==EINTR)continue;failed=1;break;}
+        if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)){failed=1;break;}
+        if(fds[0].revents&(POLLIN|POLLHUP|POLLERR)){
+            unsigned char buffer[3072];
+            ssize_t count=read(pipefd[0],buffer,sizeof(buffer));
+            if(count==0)eof=1;
+            else if(count<0){if(errno!=EINTR&&errno!=EAGAIN){failed=1;break;}}
+            else {
+                bytes+=(size_t)count;
+                if(binary){
+                    if(bytes>12u*1024u*1024u){failed=1;break;}
+                    emit_binary(req,buffer,(size_t)count);
+                } else for(ssize_t i=0;i<count&&used<sizeof(diagnostic)-1;i++){
+                    unsigned char ch=buffer[i]; diagnostic[used++]=(ch<32||ch==127)?' ':ch;
+                }
+            }
+        }
     }
-    kill(pid, SIGKILL);
-    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-    return 1;
+    close(pipefd[0]);
+    if(!finished){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}}
+    if(!binary&&used){diagnostic[used]=0;printf("D %u %s\n",req,diagnostic);}
+    if(failed) {
+        if(!binary)printf("D %u Android operation timed out or was interrupted\n",req);
+        return 1;
+    }
+    return WIFEXITED(status)?WEXITSTATUS(status):1;
 }
-static int package_ok(const char *p) {
-    size_t n = strlen(p);
-    if (!n || n > 200 || !strchr(p, '.')) return 0;
-    for (; *p; ++p) if (!isalnum((unsigned char)*p) && *p != '.' && *p != '_') return 0;
-    return 1;
+static int component_ok(const char *p){
+    size_t n=strlen(p); int slash=0;
+    if(!n||n>250||!strchr(p,'.')) return 0;
+    for(;*p;p++){
+        if(*p=='/'){if(++slash>1)return 0;}
+        else if(!isalnum((unsigned char)*p)&&*p!='.'&&*p!='_'&&*p!='$')return 0;
+    }
+    return slash==1;
+}
+static int integer(const char *s,int min,int max){
+    if(!*s)return 0;
+    for(const char *p=s;*p;p++)if(!isdigit((unsigned char)*p))return 0;
+    errno=0;long n=strtol(s,NULL,10);
+    return !errno&&n>=min&&n<=max;
 }
 static void command(char *line) {
     unsigned req=0, token=0;
@@ -182,19 +249,32 @@ static void command(char *line) {
         result=0;
     } else if (!strcmp(op,"screen") && fields==3 && (!strcmp(a,"on")||!strcmp(a,"off"))) {
         char *args[]={"/system/bin/input","keyevent",!strcmp(a,"on")?"224":"223",NULL};
-        result=run(args);
-    } else if (!strcmp(op,"launch") && fields==3 && package_ok(a)) {
-        char *args[]={"/system/bin/am","start","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",a,NULL};
-        result=run(args);
+        result=run(req,args,0);
+    } else if (!strcmp(op,"launch") && fields==3 && component_ok(a)) {
+        char *args[]={"/system/bin/cmd","activity","start-activity","--user","current","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",a,NULL};
+        result=run(req,args,0);
+    } else if (!strcmp(op,"snapshot") && fields==2) {
+        char *args[]={"/system/bin/screencap","-p",NULL};
+        result=run(req,args,1);
+    } else if (!strcmp(op,"tap") && fields==4 && integer(a,0,8192)&&integer(b,0,8192)) {
+        char *args[]={"/system/bin/input","tap",a,b,NULL}; result=run(req,args,0);
+    } else if (!strcmp(op,"swipe") && fields==4) {
+        char x[16]={0},y[16]={0},ms[16]={0};
+        if(sscanf(line,"%*u %*s %*s %*s %15s %15s %15s",x,y,ms)==3&&
+            integer(a,0,8192)&&integer(b,0,8192)&&integer(x,0,8192)&&integer(y,0,8192)&&integer(ms,50,3000)){
+            char *args[]={"/system/bin/input","swipe",a,b,x,y,ms,NULL};result=run(req,args,0);
+        }
+    } else if (!strcmp(op,"desktopkey") && fields==3 && (!strcmp(a,"3")||!strcmp(a,"4")||!strcmp(a,"187"))) {
+        char *args[]={"/system/bin/input","keyevent",a,NULL};result=run(req,args,0);
     } else if (!strcmp(op,"key") && fields==3) {
         // A small set of ordinary foreground navigation/media keys.
         const char *keys[]={"4","19","20","21","22","23","62","66","85","86","87","88","126","127",NULL};
         for(int i=0;keys[i];i++) if(!strcmp(a,keys[i])) {
-            char *args[]={"/system/bin/input","keyevent",a,NULL}; result=run(args); break;
+            char *args[]={"/system/bin/input","keyevent",a,NULL}; result=run(req,args,0); break;
         }
     } else if (!strcmp(op,"overlay") && fields==2) {
         char *args[]={"/system/bin/cmd","appops","set","land.otter.reeler","SYSTEM_ALERT_WINDOW","allow",NULL};
-        result=run(args);
+        result=run(req,args,0);
     } else if (!strcmp(op,"accessibility") && fields==2) {
         char *args[]={"/system/bin/sh","-c",
             "old=$(settings get secure enabled_accessibility_services); "
@@ -203,7 +283,7 @@ static void command(char *line) {
             "else old=\"$old:land.otter.reeler/land.otter.reeler.MediaAccess\"; fi; "
             "settings put secure enabled_accessibility_services \"$old\" || exit 1;; esac; "
             "settings put secure accessibility_enabled 1",NULL};
-        result=run(args);
+        result=run(req,args,0);
     }
     printf("R %u %d\n",req,result);
 }
