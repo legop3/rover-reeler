@@ -1,0 +1,181 @@
+# Rover Reeler: design and implementation outline
+
+Status: agreed initial design, not implemented. Follow [AGENTS.md](AGENTS.md).
+
+## Purpose and scope
+
+Rover Reeler is a dedicated rooted Android appliance for MultiRoombaRover (MRR). Rovers drive up to the physical station and interact through three buttons. They cannot touch the phone's screen. Humans maintain the phone through its configuration interface; MRR participants select recreational activities through chat.
+
+Replace the existing collection of input-remapping, automation, power-management and remote-control apps with one cohesive standalone application. The existing Key Mapper configuration is a guideline for the current workflow, not a specification for exact keycodes, gestures, timings, sounds or workarounds.
+
+The initial target is a OnePlus 6 running LineageOS with no screen lock. Do not hardcode the phone, screen resolution, existing ESP32 controller or MRR server.
+
+### Initial activities
+
+| Activity | Front left | Front right | Side |
+| --- | --- | --- | --- |
+| Instagram Reels | Next reel | Like | Previous reel |
+| YouTube Shorts | Next short | Like | Previous short |
+| Photo Booth | Next effect | Take photo | Previous effect |
+
+Design for multiple activities from the beginning. Other short-form video applications should be easy to support through the same media adapter architecture. Games, soundboards, jukeboxes, virtual pets and other native activities are future possibilities, not initial-release requirements. Do not build a general-purpose automation platform, scripting engine, plugin marketplace or input remapper.
+
+## Architecture
+
+Use a native Kotlin Android application with mandatory root access. There is one supported operating architecture, not separate rooted and unrooted implementations. Use established Android/Linux mechanisms and suitable existing implementations wherever practical. Keep privileged operations narrowly scoped; do not disable SELinux or Android security globally.
+
+A single appliance core owns persistent configuration, state, activity lifecycle, foreground ownership, maintenance, input routing and display behavior. Each activity implements a common contract for activation, deactivation, readiness, recovery, three-button actions, settings and status. Media adapters and native activities share the same contract.
+
+Shared services own root operations, input devices, display/power, camera, audio, networking, uploads, storage, health monitoring and diagnostics. Avoid competing mechanisms for the same resources.
+
+Physical input, recreational MRR commands and administration requests enter through separate, appropriate core operations. Only actual physical input triggers the recreational three-button actions. Switching activities is a coordinated lifecycle transition, not simply launching another Android application.
+
+Everything runs on the phone. No companion server, Key Mapper, Tasker, persistent external ADB connection or mandatory custom ESP32 firmware.
+
+## Physical controls
+
+- Support Android/Linux-compatible input devices, including Bluetooth Classic and BLE HID keyboards/gamepads, USB keyboards/gamepads and other suitable input devices.
+- Use privileged input interception (e.g. Linux evdev) and an input-learning workflow. The owner learns three controls by pressing them, without editing files or entering keycodes.
+- Support key/button events and suitable directional axes, device discovery, stable device identification across reconnects, and multiple assigned devices where needed.
+- Suppress mapped inputs so they do not generate unintended foreground application events. Preserve unrelated human input. Account for device-wide grabs and forwarding when selecting the implementation.
+- Debounce inputs; handle held buttons, concurrent presses and disconnects. One deliberate press produces at most one action, with no automatic engagement repeats.
+- Display per-device and per-button availability, live input testing and configurable audible feedback.
+- The existing ESP32 Bluetooth keyboard must work, but A/B/C mappings are not mandatory.
+
+## Appliance lifecycle and power
+
+- Start automatically after reboot and restore the selected enabled activity. The target has no screen lock; a separate locked/pre-unlock mode is outside initial scope.
+- Recover from ordinary application crashes, unexpected screens and service interruptions. Verify readiness, avoid blind repeated gestures or uncontrolled restart loops, and report failures requiring human attention.
+- Use actual rover input for the inactivity timer, regardless of continuous media playback. Turn off the display after a configurable idle interval.
+- A button press while asleep wakes the display, restores the activity if needed and performs the requested action when ready. Serialize transitions and prevent stale or duplicate actions.
+- Keep the service, input monitoring and MRR connection operational while the display sleeps. Local interaction must not depend on MRR connectivity.
+- Centralize brightness, volume, idle/wake behavior and audio feedback.
+- Provide a small persistent human-touchable floating maintenance button over the active application, including external media apps. Entering maintenance releases input interception and suspends automatic foreground restoration and appliance-managed inactivity so a human can operate Android normally. Provide an obvious resume control.
+- Maintenance is also available through the administration interface. Remote desktop input and maintenance must not compete with appliance automation.
+
+## Short-form media adapters
+
+Use ordinary Android UI interaction mechanisms, including input injection and UI/accessibility inspection as appropriate. Navigate to the intended short-form surface, observe readiness and execute one requested physical action. Prefer semantic UI elements and resource IDs where reliable; use resolution-independent gestures where needed.
+
+Design intuitive behavior rather than porting the old Key Mapper macros literally. Report missing or unsupported apps, failed navigation and unavailable content clearly.
+
+This is a physical input adapter, not an autonomous engagement bot. Do not use private media APIs, modify third-party media apps, spoof identities, scrape content, manufacture engagement, automate liking/swiping without a physical press, or use anti-detection tricks. Stop and report security challenges or restrictions for human attention. Ordinary input mechanisms do not guarantee immunity from third-party restrictions or compliance with every service's terms.
+
+## Photo Booth
+
+- Native fullscreen front-camera preview, readable through a rover camera.
+- Left/side buttons cycle effects; right button initiates capture.
+- Clear countdown, shutter sound, capture feedback and captured-photo preview, followed by return to live preview. Prevent overlapping captures.
+- Configurable effects, quality and optional framing/branding. Activate the camera only while needed and release it on sleep, maintenance or activity exit.
+- Compress photos locally and strip unnecessary metadata.
+- Upload directly from the phone to a replaceable free image-hosting API. ImgBB is an initial candidate, not a hardcoded requirement. Verify provider availability, limits, direct image URL support and retention. Configure credentials and expiration where supported.
+- Photo sharing must be enabled/configured by the owner. Explain that shared image URLs may be public. Never upload camera previews or silently capture photos.
+- After successful upload, post the direct image URL in MRR chat so its existing image embedding can display it. No upstream MRR changes or MRR-hosted photo storage.
+- Do not block normal interactions during uploads. Bound queued work, temporary storage and retries. Handle outages and avoid duplicate posts; surface ambiguous delivery outcomes instead of promising exactly-once delivery where the underlying API cannot guarantee it.
+
+## MRR spectator bot
+
+Use the existing [spectator bot protocol](https://github.com/legop3/MultiRoombaRover/blob/main/docs/spectator-bot.md). No upstream MRR modifications are intended.
+
+- Configure MRR URL, nickname and command name (default: reeler). Multiple stations can use different names.
+- Use Socket.IO and its supported transports. Restore nickname and spectator role after each reconnect. Check acknowledgement responses and expose errors.
+- Maintain session state from snapshots and ordered JSON patches. Request resynchronization on missing revisions and clear stale connection state on disconnect.
+- Read live chat and send bot-tagged responses. Ignore historical chat, own messages and replayed commands. Prevent loops and chat flooding.
+- Support activity selection, help, status, usage statistics, meaningful activity announcements, health alerts and photo sharing.
+- Stay connected during display sleep and maintenance, reporting actual availability.
+- While asleep, a requested activity may be prepared for the next physical interaction without unnecessary display wake.
+- MRR outages must not interrupt local controls or the active activity.
+
+### Public commands
+
+No punctuation prefix. Commands are case-insensitive and match the configured command name at a word boundary. Match supported commands rather than interpreting arbitrary chat as instructions.
+
+| Chat message | Behavior |
+| --- | --- |
+| reeler | Current activity and available commands |
+| reeler help | Explain the station and physical controls |
+| reeler modes | List enabled activities |
+| reeler instagram | Select Instagram Reels |
+| reeler youtube | Select YouTube Shorts |
+| reeler photo | Select Photo Booth |
+| reeler status | Report activity, health and availability |
+| reeler stats | Report usage statistics |
+
+Only enabled/available activities can be selected. Responses reflect actual success or failure, not merely receipt. Coordinate simultaneous requests through the activity manager.
+
+No administrative chat commands, configuration editing, reboot, arbitrary app launching, remote shell or simulated button presses. Public activity selection is recreational, not administration. Rovers must physically visit the device to participate.
+
+## Health monitoring and alerts
+
+Maintain health independently of the current activity:
+
+- Phone battery percentage, charging state, external power, temperature and uptime.
+- Availability of actual assigned input devices and each physical button, including partial availability.
+- Display state, activity readiness, maintenance, MRR connectivity, camera and upload failures.
+- Usage statistics: accepted presses by control/activity, confirmed media actions where observable, photos captured/shared and activity duration. Distinguish attempted actions from confirmed outcomes. Do not guess which rover pressed a button.
+
+Announce meaningful transitions in MRR chat: charging started/stopped, low and critical battery, recovery, excessive battery temperature, input device disconnect/reconnect and significant activity/camera/upload failures. Provide sensible configurable thresholds (initial low/critical defaults: 20%/5%), notification preferences, hysteresis, disconnect grace periods and deduplication. No message for every button press or ordinary battery percentage change.
+
+If MRR is offline, retain current health state and report outstanding problems on reconnect instead of replaying a backlog of obsolete warnings. Keep a bounded timestamped diagnostic event history.
+
+## Administration interface
+
+Host a web configuration interface directly on the phone. The Android app displays that same locally hosted website through a WebView. Local and remote administration share one frontend, one backend and one persistent configuration model.
+
+No application-level authentication is required by the owner. This is a trusted-LAN or trusted-VPN service; anyone who can reach it may administer the rooted appliance. Do not expose it to the public internet or untrusted networks. Limit privileged operations to appliance management, never a generic root shell. Validate requests and configuration and protect local APIs against unintended cross-origin requests.
+
+Organize around the complete owner workflow:
+
+| Area | Responsibilities |
+| --- | --- |
+| Overview | Activity, readiness, battery, controller, MRR, display, statistics, recent events |
+| Activities | Enable, select and configure media adapters and Photo Booth |
+| Controller | Discover devices, learn/reassign controls, test inputs |
+| MRR | Connection, nickname, command name, recreational commands and notifications |
+| Photo Booth settings | Front camera, effects, image quality, hosting and retention |
+| Audio | Volume and feedback sounds |
+| Display and power | Brightness, idle/wake behavior, health thresholds |
+| Remote desktop | Live screen viewing and human maintenance control |
+| System | Root/setup status, maintenance, diagnostics, logs, updates, configuration backup/restore |
+
+These are functional areas, not necessarily separate pages. Keep related settings together and do not duplicate settings between Activities and Photo Booth.
+
+Include integrated remote desktop for human maintenance of the actual Android screen, with interactive control. Use proven capture, encoding and input implementations where practical. It must work directly over the local network without a persistent external ADB connection, companion server or separate manually operated remote desktop app. Coordinate display/camera resources and foreground ownership. No public exposure or MRR-chat remote control.
+
+Provide minimal guided first-run setup, sensible defaults, validated persistent settings, safe migrations and export/import. Avoid manual source edits or environment variables for ordinary use.
+
+## Distribution and reliability
+
+- Single installable APK containing the web UI and required native components. Automated GitHub Actions APK builds, tests and downloadable artifacts. Manage any necessary root boot integration as part of setup.
+- Preserve configuration during upgrades. Document installation and recovery.
+- Bound retries, logs, memory, temporary media and pending work. Preserve irreplaceable user data. Report failures honestly and recover automatically where appropriate.
+- Root input interception, Android application interaction and remote desktop are established capabilities. Reuse proven approaches rather than treating them as speculative features. Validate their integration and compatibility on actual target hardware.
+- Do not add a separate unrooted implementation or spend initial effort supporting screen-locked devices.
+
+## Implementation outline
+
+1. Establish APK/build/test pipeline, persistent configuration, shared local web UI, root service, automatic boot lifecycle, maintenance overlay and diagnostics.
+2. Implement the activity manager, hardware input learning/interception, power management and health state. Test reconnects, screen sleep/wake and maintenance on hardware early.
+3. Implement Instagram and YouTube media adapters, including readiness, recovery and one-action-per-press behavior.
+4. Integrate the MRR spectator bot, session synchronization, prefix-free recreational commands, usage statistics and health announcements.
+5. Implement native Photo Booth, bounded upload/share workflow and integrated remote desktop.
+6. Exercise the complete appliance workflow, simplify setup, verify upgrade/recovery behavior and document installation.
+
+These are dependency-oriented work areas, not independent throwaway prototypes or permission to omit later requirements. Integrate and test the system as it grows.
+
+## Initial release acceptance
+
+The initial release is not complete until the following can be demonstrated:
+
+- Install and configure from one APK using the same web interface locally and remotely; grant root and learn three physical controls without editing files.
+- Cold boot into the chosen activity without human intervention on the target phone with no screen lock; recover from process/service restarts and preserve settings across upgrades.
+- Use the existing Bluetooth controller and representative other input devices; verify one action per press, held buttons, reconnects and unaffected human input.
+- Sleep during continuous playback after physical inactivity and wake/act on the next press.
+- Navigate both media activities, switch between them and Photo Booth, recover from ordinary failures and stop at security challenges.
+- Enter maintenance through the floating onscreen button or web interface, use Android normally including integrated remote desktop, then resume without competing automation.
+- Capture a real front-camera photo, upload it and display it as an inline MRR chat image; handle slow/failed uploads and connectivity interruptions without duplicate posts where delivery is known.
+- Join MRR as a spectator, handle recreational commands and session revisions, reconnect, report battery/controller transitions and prevent chat history or public commands from triggering physical or privileged actions.
+- Operate locally while MRR is offline; report outstanding problems after reconnect without flooding chat.
+- Verify bounded resources, diagnostics, configuration backup/restore and CI build/test results.
+
+Record what has been unit-tested, integration-tested and actually verified on hardware. A successful APK build alone is not completion.
