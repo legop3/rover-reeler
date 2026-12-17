@@ -105,9 +105,12 @@ class ApplianceCore(private val context: Context, private val overlayChanged: (B
         }
         val manager = context.getSystemService(InputManager::class.java)
         devices = JSONArray().apply {
-            manager.inputDeviceIds.mapNotNull { manager.getInputDevice(it) }.filter { !it.isVirtual }.forEach {
-                put(JSONObject().put("name", it.name).put("descriptor", it.descriptor)
-                    .put("external", it.isExternal).put("sources", it.sources))
+            for (id in manager.inputDeviceIds) {
+                // A device can disconnect between enumeration and lookup.
+                val device = manager.getInputDevice(id) ?: continue
+                if (device.isVirtual) continue
+                put(JSONObject().put("name", device.name).put("descriptor", device.descriptor)
+                    .put("external", device.isExternal).put("sources", device.sources))
             }
         }
         publish()
